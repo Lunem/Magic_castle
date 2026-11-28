@@ -529,6 +529,102 @@ ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
 
+// ---------- Moat: one sheet of water cut out by a distance map (tools/make_moat.py) ----------
+// The map gives, for each point of the ground, how far it is from the shore: the shader uses it
+// for the outline, the shallow-to-deep colour, the foam along the banks and the waves breaking on them.
+const MOAT_BOUNDS = [-800, 320, -600, 720];   // x0, x1, z0, z1, as in tools/make_moat.py
+const WATER = {   // per look: shallow, deep, foam, reflected sky, opacity, frozen
+  day:      { shallow: 0x0b7a82, deep: 0x03234d, foam: 0xf4fbff, sky: 0x8fbce8, alpha: 0.95 },
+  golden:   { shallow: 0x9a6a62, deep: 0x1f2660, foam: 0xfff0d8, sky: 0xffb27a, alpha: 0.92 },
+  night:    { shallow: 0x1d3768, deep: 0x050b22, foam: 0x7d86c8, sky: 0x2b2a62, alpha: 0.94 },
+  show:     { shallow: 0x2c3488, deep: 0x0a0c34, foam: 0xb48cf0, sky: 0x8a3cb8, alpha: 0.95 },
+  ice:      { shallow: 0xe8f5ff, deep: 0x94c2e8, foam: 0xffffff, sky: 0xf4f8ff, alpha: 0.97, frozen: 1 },
+  iceNight: { shallow: 0xc4c8ff, deep: 0x7c7ed8, foam: 0xeef0ff, sky: 0xa898e8, alpha: 0.97, frozen: 1 },
+};
+const WATER_OF = { night: 'night', magic: 'show', shine: 'show', tales: 'show', magicDay: 'golden', shineDay: 'golden', xmas: 'iceNight', xmasDay: 'ice' };
+const moatTex = new THREE.TextureLoader().load('textures/moat.png');
+moatTex.flipY = false; moatTex.colorSpace = THREE.NoColorSpace;
+const moatUniforms = {
+  uMoat: { value: moatTex },
+  uMoatBox: { value: new THREE.Vector4(MOAT_BOUNDS[0], MOAT_BOUNDS[2], MOAT_BOUNDS[1] - MOAT_BOUNDS[0], MOAT_BOUNDS[3] - MOAT_BOUNDS[2]) },
+  uShallow: { value: new THREE.Color() }, uDeep: { value: new THREE.Color() }, uFoam: { value: new THREE.Color() },
+  uSkyCol: { value: new THREE.Color() }, uAlpha: { value: 0.9 }, uFrozen: { value: 0 },
+};
+const moatMat = new THREE.MeshStandardMaterial({ roughness: 0.18, metalness: 0, transparent: true });
+moatMat.onBeforeCompile = sh => {
+  Object.assign(sh.uniforms, moatUniforms, waterUniforms);
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vMoatW;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMoatW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', `#include <common>
+      varying vec3 vMoatW;
+      uniform sampler2D uMoat; uniform vec4 uMoatBox; uniform float uWaterTime, uAlpha, uFrozen;
+      uniform vec3 uShallow, uDeep, uFoam, uSkyCol;
+      float moatFoam; vec3 moatN;
+      float mHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float mNoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(mHash(i), mHash(i + vec2(1, 0)), f.x), mix(mHash(i + vec2(0, 1)), mHash(i + vec2(1, 1)), f.x), f.y);
+      }
+      // light dancing on the bottom: a web of bright lines that drifts and folds
+      float mCaustic(vec2 p, float t) {
+        float a = 1.0 - abs(mNoise(p + vec2(t * 0.30, t * 0.20)) * 2.0 - 1.0);
+        float b = 1.0 - abs(mNoise(p * 1.37 - vec2(t * 0.22, -t * 0.17) + 5.3) * 2.0 - 1.0);
+        return pow(a * b, 7.0);   // two drifting ridge nets: bright threads where they cross
+      }`)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+      vec2 muv = (vMoatW.xz - uMoatBox.xy) / uMoatBox.zw;
+      float sd = (texture2D(uMoat, muv).r * 255.0 - 128.0) * 0.5;   // distance to the shore, world units
+      if (sd < 0.0 || muv.x < 0.0 || muv.y < 0.0 || muv.x > 1.0 || muv.y > 1.0) discard;
+      float mt = uWaterTime * (1.0 - uFrozen);
+      vec2 mp = vMoatW.xz;
+      float n1 = mNoise(mp * 0.04 + vec2(mt * 0.12, -mt * 0.09));
+      float shore = 1.0 - smoothstep(0.0, 3.0 + 5.0 * n1, sd);                          // foam hugging the bank
+      float surf = smoothstep(0.55, 1.0, sin(sd * 0.32 - mt * 1.5 + n1 * 5.0))
+                 * (1.0 - smoothstep(3.0, 20.0, sd)) * (1.0 - uFrozen);                 // little waves coming in
+      float depth = smoothstep(0.0, 75.0, sd);
+      vec3 col = mix(uShallow, uDeep, depth);
+      col += (1.0 - depth * 0.5) * mCaustic(mp * 0.06, mt * 0.6) * 0.35 * (1.0 - uFrozen);
+      float crack = uFrozen * smoothstep(0.035, 0.0, abs(mNoise(mp * 0.03) - 0.5)) * 0.35;  // ice: a few pale cracks
+      col = mix(col, uFoam, crack);
+      moatFoam = clamp(shore + surf * 0.55, 0.0, 1.0);
+      diffuseColor.rgb = mix(col, uFoam, moatFoam * 0.85);
+      diffuseColor.a = mix(uAlpha, 1.0, moatFoam) * smoothstep(0.0, 1.2, sd);`)
+    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      {
+        vec2 g = vec2(0.8, 0.6) * cos(dot(mp, vec2(0.8, 0.6)) * 0.11 + mt * 1.3 + n1 * 3.0) * 0.5
+               + vec2(-0.5, 0.86) * cos(dot(mp, vec2(-0.5, 0.86)) * 0.17 + mt * 1.7) * 0.7
+               + vec2(0.3, -0.95) * cos(dot(mp, vec2(0.3, -0.95)) * 0.29 - mt * 2.2) * 0.45
+               + vec2(-0.9, -0.4) * cos(dot(mp, vec2(-0.9, -0.4)) * 0.47 + mt * 2.9) * 0.3;
+        float e = 1.5, b0 = mNoise(mp * 0.09 + mt * 0.25);
+        g += vec2(mNoise((mp + vec2(e, 0.0)) * 0.09 + mt * 0.25) - b0, mNoise((mp + vec2(0.0, e)) * 0.09 + mt * 0.25) - b0) * 3.0;
+        g *= mix(0.045, 0.01, uFrozen);
+        moatN = normalize(vec3(-g.x, 1.0, -g.y));
+        normal = normalize((viewMatrix * vec4(moatN, 0.0)).xyz);
+      }`)
+    .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+      {
+        vec3 V = normalize(cameraPosition - vMoatW);
+        float fres = 0.04 + 0.96 * pow(1.0 - max(dot(moatN, V), 0.0), 5.0);   // grazing views mirror the sky
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uSkyCol, min(fres, 0.6) * 0.45 * (1.0 - moatFoam));
+      }`);
+};
+moatMat.customProgramCacheKey = () => 'moat';
+const moat = new THREE.Mesh(new THREE.PlaneGeometry(MOAT_BOUNDS[1] - MOAT_BOUNDS[0], MOAT_BOUNDS[3] - MOAT_BOUNDS[2]), moatMat);
+moat.rotation.x = -Math.PI / 2;
+moat.position.set((MOAT_BOUNDS[0] + MOAT_BOUNDS[1]) / 2, 1.2, (MOAT_BOUNDS[2] + MOAT_BOUNDS[3]) / 2);
+moat.receiveShadow = true;
+moat.renderOrder = 1;
+scene.add(moat);
+function setWater(m) {
+  const T = THEMES[m], W = WATER[WATER_OF[m] ?? 'day'];
+  moat.visible = T.ground !== null && !T.paper;
+  moatUniforms.uShallow.value.setHex(W.shallow); moatUniforms.uDeep.value.setHex(W.deep);
+  moatUniforms.uFoam.value.setHex(W.foam); moatUniforms.uSkyCol.value.setHex(W.sky);
+  moatUniforms.uAlpha.value = W.alpha; moatUniforms.uFrozen.value = W.frozen ?? 0;
+}
+
 // ---------- Post-processing: soft glow ----------
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
@@ -551,6 +647,7 @@ function applyTheme(m) {
   rim.color.setHex(T.rim[0]); rim.intensity = T.rim[1];
   ground.visible = T.ground !== null;
   if (ground.visible) ground.material.color.setHex(T.ground);
+  setWater(m);
   bloom.strength = T.bloom[0]; bloom.threshold = T.bloom[1];
   stars.visible = T.stars;
   voidStars.visible = !!T.voidStars;
