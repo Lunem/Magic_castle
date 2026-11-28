@@ -406,6 +406,7 @@ const DAY_MATS = {
   hedge:   std(0x2f7029, 0.95),          // topiary trees: dark clipped foliage
   rock:    std(0xbab8b2, 0.95),     // cool grey rockwork
   lantern: std(0xf4e6b8, 0.3, 0.2, { emissive: 0xffd98a, emissiveIntensity: 0.25 }),
+  deck:    std(0xf2ece1, 0.75),          // bridge walkway: paved on top (see pave()), cream stone on the sides
   water:   waterMat(0x3fae9a, 0.1, 0.15),    // green-turquoise, like the basin on the photos
 };
 
@@ -560,6 +561,93 @@ function stonify(mat) {
   return mat;
 }
 stonify(DAY_MATS.rock);
+
+// Compass rose: the SVG drawn into a square canvas centred on the rose, used as a decal on the paving.
+const ROSE = { x: -455, y: 0, ring: 24, turn: 40, opacity: 0.88 };   // centre and ring radius (model units), rotation (°), opacity
+const ROSE_SVG = { cx: 456.5, cy: 448.5, ring: 365, half: 470 };   // the same, in the SVG's own units
+const roseCanvas = document.createElement('canvas'); roseCanvas.width = roseCanvas.height = 1024;
+const roseTex = new THREE.CanvasTexture(roseCanvas);
+roseTex.flipY = false; roseTex.colorSpace = THREE.SRGBColorSpace; roseTex.anisotropy = 8;
+const roseUniforms = { uRose: { value: roseTex },
+  uRoseAt: { value: new THREE.Vector3(ROSE.x, ROSE.y, ROSE_SVG.half * ROSE.ring / ROSE_SVG.ring) },   // z: half the square, model units
+  uRoseTurn: { value: THREE.MathUtils.degToRad(ROSE.turn) }, uRoseOpacity: { value: ROSE.opacity } };
+{
+  const img = new Image();
+  img.onload = () => {
+    const k = 512 / ROSE_SVG.half, ctx = roseCanvas.getContext('2d');
+    ctx.drawImage(img, 512 - ROSE_SVG.cx * k, 512 - ROSE_SVG.cy * k, img.width * k, img.height * k);
+    roseTex.needsUpdate = true;
+  };
+  img.src = 'textures/compass-rose.svg';
+}
+
+// Bridge paving: grey stones, square and oblong, of random sizes, laid in rows with thin joints.
+// Only the faces you walk on are paved; the sides keep the cream stone of the balustrades.
+function pave(mat) {
+  mat.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, roseUniforms);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLP;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLP = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vLP; uniform sampler2D uRose; uniform vec3 uRoseAt; uniform float uRoseTurn, uRoseOpacity; float paveH;
+        float pHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          vec3 fn = normalize(cross(dFdx(vLP), dFdy(vLP)));
+          float top = smoothstep(0.55, 0.8, abs(fn.z));          // model z is up
+          paveH = 0.0;
+          if (top > 0.0) {
+            const float S = 3.2;                                  // half a stone: lengths are 1 to 4 of these
+            vec2 q = vLP.yx;                                      // rows across the bridge (it runs along model x)
+            float row = floor(q.y / (2.0 * S));
+            float u = q.x / S + pHash(vec2(row, 1.0)) * 7.0;    // each row shifted
+            float cell = floor(u);
+            // a stone ends where a cell boundary is "open": find the open boundaries on each side
+            float lo = cell, hi = cell + 1.0;
+            for (int k = 0; k < 3; k++) { if (pHash(vec2(lo, row + 0.5)) > 0.45) break; lo -= 1.0; }
+            for (int k = 0; k < 3; k++) { if (pHash(vec2(hi, row + 0.5)) > 0.45) break; hi += 1.0; }
+            float fu = (u - lo) / (hi - lo);
+            float fv = fract(q.y / (2.0 * S));
+            vec2 sid = vec2(lo, row);
+            // some stones are split across the row into two smaller ones
+            if (pHash(sid + 9.1) > 0.6) { sid.y += step(0.5, fv) * 0.5; fv = fract(fv * 2.0); }
+            float jw = 0.05;
+            float joint = smoothstep(0.0, jw * S / ((hi - lo) * S), min(fu, 1.0 - fu)) * smoothstep(0.0, 0.06, min(fv, 1.0 - fv));
+            float shade = pHash(sid + 3.3);
+            float grain = pHash(floor(q * 3.0) + sid);
+            vec3 stone = mix(vec3(0.2, 0.21, 0.2), vec3(0.34, 0.35, 0.33), shade) * (0.92 + 0.16 * grain);
+            stone = mix(stone, stone * vec3(1.06, 1.0, 0.92), step(0.85, pHash(sid + 5.7)) * 0.6);   // the odd warmer stone
+            vec3 pv = mix(vec3(0.12, 0.12, 0.12), stone, joint);
+            paveH = shade * 0.12;   // each stone a touch higher or lower (joints are left flat: they'd sparkle)
+            {   // the compass rose (textures/compass-rose.svg) laid into the paving at the foot of the ramp
+              vec2 rp = vLP.xy - uRoseAt.xy;                          // model: +x towards the gate
+              float cs = cos(uRoseTurn), sn = sin(uRoseTurn);
+              rp = vec2(cs * rp.x - sn * rp.y, sn * rp.x + cs * rp.y);   // turned on the paving
+              vec2 ruv = vec2(0.5 - rp.y / (2.0 * uRoseAt.z), 0.5 - rp.x / (2.0 * uRoseAt.z));   // drawing's top = the gate
+              if (all(greaterThan(ruv, vec2(0.0))) && all(lessThan(ruv, vec2(1.0)))) {
+                vec4 rose = texture2D(uRose, ruv);
+                pv = mix(pv, rose.rgb * (0.95 + 0.1 * grain) * mix(0.75, 1.0, joint), rose.a * uRoseOpacity);   // paving joints show through
+                paveH += rose.a * 0.6;   // the inlay stands a little proud
+              }
+            }
+            diffuseColor.rgb = mix(diffuseColor.rgb, pv, top);
+          }
+        }`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        {   // stones, joints and the rose's inlay in slight relief
+          vec3 dpx = dFdx(-vViewPosition), dpy = dFdy(-vViewPosition);
+          float dhx = dFdx(paveH), dhy = dFdy(paveH);
+          vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx);
+          float det = dot(dpx, r1);
+          normal = normalize(abs(det) * normal - sign(det) * (dhx * r1 + dhy * r2) * 1.2);
+        }`);
+  };
+  mat.customProgramCacheKey = () => 'pave';
+  return mat;
+}
+pave(DAY_MATS.deck);
 lawnify(MATS.grass, 0.6);   // at night: same pattern, quieter
 
 // Magic: day colours under coloured floodlights, dark roofs for the LEDs, warm windows
@@ -583,7 +671,8 @@ const isBronze = p => (p.path === 'BATIMENTS/Rotonde/Batiment/Toiture' && p.name
 function dayKey(p) {
   const n = p.name.toLowerCase(), layer = p.path.split('/')[0];
   if (/^feuillage/.test(n)) return 'hedge';
-  if (/^rampe/.test(n)) return 'trim';               // the bridge's walkway, like its balcony ("Rampe balcon")
+  if (n === 'rampe' || n === 'rampe balcon') return 'deck';   // the bridge's walkway and the landing by the gate
+  if (/^rampe/.test(n)) return 'trim';
   if (p.mat === 'iron' || p.mat === 'lantern' || p.mat === 'grass' || p.mat === 'water') return p.mat;
   if (p.mat === 'rock' || /^rocher/.test(n)) return 'rock';
   if (/faitage|drapeau|chouette|sphere|cloche|^pointe|jonction pointe|^ornement/.test(n)) return 'gold';
