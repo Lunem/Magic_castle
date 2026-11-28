@@ -235,6 +235,7 @@
     <button id="explode" disabled>Explode</button>
     <button id="enter" disabled title="Travel through the castle">Enter</button>
     <button id="spin">Spin</button>
+    <button id="fountains" title="Water jets in the moat, on each side of the bridge">Fountains</button>
     <button id="labels" class="primary" title="Highlight parts and show their names on hover">Labels</button>
   </span>
 </div>
@@ -625,6 +626,99 @@ function setWater(m) {
   moatUniforms.uAlpha.value = W.alpha; moatUniforms.uFrozen.value = W.frozen ?? 0;
 }
 
+// ---------- Fountains: rows of jets in the moat on each side of the bridge ----------
+// Each jet is a stream of droplets thrown up and falling back (a parabola per droplet, all in the
+// vertex shader). The heights ripple from jet to jet like a wave, as in the castle's water show.
+const FOUNTAIN_JETS = [   // x, z on the moat's centre line, ~30 units apart
+  [-567, -349], [-542, -333], [-516, -318], [-496, -297], [-489, -268], [-493, -238], [-476, -218], [-453, -199], [-431, -178], [-407, -160],
+  [-388, 126], [-409, 147], [-427, 171], [-428, 199], [-408, 221], [-383, 238], [-357, 253], [-332, 269], [-306, 285], [-283, 303], [-258, 321], [-235, 340],
+];
+const FOUNTAIN_LOOK = {   // droplet colour, opacity, additive (lit by night)
+  day:    { color: 0xeef7ff, alpha: 0.55, glow: false },
+  golden: { color: 0xffe8cc, alpha: 0.55, glow: false },
+  night:  { color: 0x6fb4ff, alpha: 0.5, glow: true },
+  show:   { color: 0xb47cff, alpha: 0.5, glow: true, cycle: true },
+};
+const FOUNTAIN_OF = { night: 'night', magic: 'show', shine: 'night', tales: 'show', magicDay: 'golden', shineDay: 'golden' };
+const fountainUniforms = {
+  uTime: { value: 0 }, uOn: { value: 0 }, uPR: { value: renderer.getPixelRatio() }, uScale: { value: 900 },
+  uColor: { value: new THREE.Color() }, uAlpha: { value: 0.5 }, uCycle: { value: 0 },
+};
+const fountains = (() => {
+  const PER = 420, n = FOUNTAIN_JETS.length * PER;
+  const jet = new Float32Array(n * 3), seed = new Float32Array(n * 4);
+  FOUNTAIN_JETS.forEach(([x, z], j) => {
+    for (let k = 0; k < PER; k++) {
+      const i = j * PER + k;
+      jet.set([x, z, j], i * 3);
+      seed.set([Math.random(), Math.random(), Math.random(), Math.random()], i * 4);
+    }
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));   // unused, positions come from aJet
+  geo.setAttribute('aJet', new THREE.BufferAttribute(jet, 3));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 4));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: fountainUniforms, transparent: true, depthWrite: false,
+    vertexShader: `
+      attribute vec3 aJet; attribute vec4 aSeed;
+      uniform float uTime, uOn, uPR, uScale, uCycle;
+      varying float vA; varying float vHue;
+      void main() {
+        float j = aJet.z;
+        // the show: a wave running along the rows, plus a slow swell of the whole set
+        float wave = 0.5 + 0.5 * sin(uTime * 1.1 - j * 0.55);
+        float swell = 0.75 + 0.25 * sin(uTime * 0.23 + 1.3);
+        float h = uOn * swell * mix(110.0, 400.0, wave);
+        float life = 2.2 + aSeed.x * 0.6;
+        float s = fract(uTime / life + aSeed.y);                 // 0 = leaves the nozzle, 1 = back in the water
+        float up = 4.0 * s * (1.0 - s);                           // parabola
+        float a = aSeed.z * 6.2832;
+        float spread = (1.2 + h * 0.05) * s * s * (0.3 + aSeed.w); // the column widens as it falls back
+        vec3 p = vec3(aJet.x + cos(a) * spread, 1.5 + h * up, aJet.y + sin(a) * spread);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float size = mix(2.6, 9.0, s * s) * (0.6 + aSeed.w);          // fine at the nozzle, misty coming down
+        gl_PointSize = clamp(size * uPR * uScale / -mv.z, 1.0, 26.0 * uPR);
+        vA = smoothstep(0.0, 0.04, s) * (1.0 - smoothstep(0.8, 1.0, s)) * smoothstep(4.0, 30.0, h) * (1.0 - 0.45 * s);
+        vHue = uCycle * fract(uTime * 0.05 + j * 0.03);
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor; uniform float uAlpha, uCycle;
+      varying float vA; varying float vHue;
+      vec3 hue(float h) { return clamp(abs(mod(h * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0); }
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        float a = smoothstep(0.5, 0.1, d) * vA * uAlpha;
+        if (a < 0.003) discard;
+        vec3 c = mix(uColor, mix(uColor, hue(0.62 + 0.35 * vHue), 0.7), uCycle);   // show: drifts through blue, violet, pink
+        gl_FragColor = vec4(c, a);
+      }`,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  pts.visible = false;
+  pts.renderOrder = 2;
+  return pts;
+})();
+scene.add(fountains);
+let fountainsOn = false;
+const fountainsBtn = document.getElementById('fountains');
+function setFountainLook(m) {
+  const L = FOUNTAIN_LOOK[FOUNTAIN_OF[m] ?? 'day'];
+  fountainUniforms.uColor.value.setHex(L.color);
+  fountainUniforms.uAlpha.value = L.alpha;
+  fountainUniforms.uCycle.value = L.cycle ? 1 : 0;
+  fountains.material.blending = L.glow ? THREE.AdditiveBlending : THREE.NormalBlending;
+}
+function updateFountains(t, dt) {
+  fountainUniforms.uTime.value = t;
+  const target = fountainsOn && moat.visible && !moatUniforms.uFrozen.value ? 1 : 0;
+  const on = fountainUniforms.uOn;
+  on.value += Math.sign(target - on.value) * Math.min(Math.abs(target - on.value), dt * 0.6);   // the jets rise and sink in ~2 s
+  fountains.visible = on.value > 0.001;
+}
+
 // ---------- Post-processing: soft glow ----------
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
@@ -648,6 +742,8 @@ function applyTheme(m) {
   ground.visible = T.ground !== null;
   if (ground.visible) ground.material.color.setHex(T.ground);
   setWater(m);
+  setFountainLook(m);
+  fountainsBtn.disabled = !moat.visible || !!moatUniforms.uFrozen.value;   // no moat, or frozen
   bloom.strength = T.bloom[0]; bloom.threshold = T.bloom[1];
   stars.visible = T.stars;
   voidStars.visible = !!T.voidStars;
@@ -2488,6 +2584,10 @@ spinBtn.addEventListener('click', () => {
   controls.autoRotate = !controls.autoRotate;
   spinBtn.classList.toggle('primary', controls.autoRotate);
 });
+fountainsBtn.addEventListener('click', () => {
+  fountainsOn = !fountainsOn;
+  fountainsBtn.classList.toggle('primary', fountainsOn);
+});
 
 // ---------- Height slider: slides the view down/up so the castle rises/sinks on screen ----------
 const heightInput = document.getElementById('height');
@@ -2639,6 +2739,7 @@ renderer.setAnimationLoop(() => {
   pick(now);
   starUniforms.uTime.value = castleStarUniforms.uTime.value = waterUniforms.uWaterTime.value = now / 1000;
   updateFireworks(now / 1000);
+  updateFountains(now / 1000, dt);
   updateShine(now / 1000);
   updateTales(now / 1000, dt);
   updateXmas(now / 1000);
