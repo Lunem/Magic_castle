@@ -249,7 +249,7 @@ renderer.domElement.addEventListener('webglcontextlost', () => showError('WebGL 
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x0b0a22, 0.00045);
 const SKY_NIGHT = skyTexture(['#02020a', '#0a0a26', '#1b1446', '#2a1d55']);
-const SKY_DAY = skyTexture(['#3f74c4', '#6f9fdd', '#a9c9ee', '#e4edf6']);
+const SKY_DAY = skyTexture(['#2f6ccc', '#5b97e4', '#9cc6f2', '#d9e9f8']);
 const SKY_WINTER = skyTexture(['#5d8fd0', '#94bbe8', '#cfe0f4', '#f2f6fb']);   // clear, pale winter morning
 const SKY_GOLDEN = skyTexture(['#34388a', '#e8785e', '#ffb070', '#ffd9a0']);   // end of the day: violet overhead, glowing horizon
 scene.background = SKY_NIGHT;
@@ -355,21 +355,21 @@ function waterMat(color, roughness, metalness, extra = {}) {
 const std = (color, roughness, metalness = 0, extra = {}) =>
   new THREE.MeshStandardMaterial({ color, roughness, metalness, flatShading: true, ...extra });
 const DAY_MATS = {
-  wall:    std(0xe4a79c, 0.75),          // powder pink walls (buildings, keep)
-  base:    std(0xa4b5d9, 0.8),           // pale lavender-blue base walls
-  trim:    std(0xf2ece1, 0.6),           // cream crenellations, cornices, columns
-  roof:    std(0x2f6798, 0.45, 0.15),    // slate blue roofs
+  wall:    std(0xedb6ab, 0.9),          // powder pink walls (buildings, keep)
+  base:    std(0xb2c2e2, 0.9),           // pale lavender-blue base walls
+  trim:    std(0xf6f1e8, 0.8),           // cream crenellations, cornices, columns
+  roof:    std(0x3a74a8, 0.6, 0.1),    // slate blue roofs
   gold:    std(0xd8b04a, 0.3, 0.85),     // finials, spires, flags
   timber:  std(0x6f4430, 0.85),
   tree:    std(0x4a2e22, 0.9),
   glass:   std(0x2c4e88, 0.15, 0.3),     // stained glass
   brick:   std(0xc4867b, 0.85),
   iron:    std(0x2c2c33, 0.4, 0.8),
-  grass:   std(0x5f8b45, 1),
-  hedge:   std(0x3b6a32, 0.95),          // topiary trees: dark clipped foliage
-  rock:    std(0xcac7c2, 0.95),
+  grass:   std(0x4f9a36, 1),
+  hedge:   std(0x2f7029, 0.95),          // topiary trees: dark clipped foliage
+  rock:    std(0xd3c7b4, 0.95),     // warm sandstone grey
   lantern: std(0xf4e6b8, 0.3, 0.2, { emissive: 0xffd98a, emissiveIntensity: 0.25 }),
-  water:   waterMat(0x5fa595, 0.1, 0.15),    // green-turquoise, like the basin on the photos
+  water:   waterMat(0x3fae9a, 0.1, 0.15),    // green-turquoise, like the basin on the photos
 };
 
 // Magic: day colours under coloured floodlights, dark roofs for the LEDs, warm windows
@@ -417,9 +417,9 @@ const THEMES = {
   night: { sky: SKY_NIGHT, fog: 0x0b0a22, fogDensity: 0.00045, exposure: 1.05,
     hemi: [0x7d86ff, 0x1a0f2e, 0.9], key: [0xc6d4ff, 2.4, -700, 1100, 500], rim: [0x9a6bff, 1.1],
     ground: 0x0d0c22, bloom: [0.55, 0.82], stars: true, moon: true, title: 'Castle by Night', fade: '#05050f' },
-  day:   { sky: SKY_DAY, fog: 0xd6e3f2, fogDensity: 0.00018, exposure: 1.0,
+  day:   { sky: SKY_DAY, fog: 0xcfe2f6, fogDensity: 0.00013, exposure: 1.0,
     hemi: [0xd8e8ff, 0x6d7b58, 1.4], key: [0xfff0d8, 3.2, 900, 1500, 700], rim: [0xbcd4ff, 0.5],
-    ground: 0x83946f, bloom: [0.12, 0.95], stars: false, title: 'Castle by Day', fade: '#eef3fb' },
+    ground: 0x6c9a4c, bloom: [0.12, 0.95], stars: false, title: 'Castle by Day', fade: '#eef3fb' },
   stars: { sky: SKY_VOID, fog: 0x000000, fogDensity: 0, exposure: 1.0,
     hemi: [0x7d86ff, 0x1a0f2e, 0.9], key: [0xc6d4ff, 2.4, -700, 1100, 500], rim: [0x9a6bff, 1.1],
     ground: null, bloom: [0.85, 0.1], stars: false, voidStars: true, skyDim: 0.5, skySize: 0.65, floating: true,
@@ -1015,6 +1015,7 @@ async function loadCastle() {
   }
 
   for (const p of header.parts) {
+    if (p.name === 'Base du jardinet') p.mat = 'stone';   // the little garden's terraces and stairs are stone; only "Herbe" is lawn
     const [v0, vn] = p.v, [i0, iN] = p.i;
     const pos = new Float32Array(vn * 3);
     for (let k = 0; k < vn; k++) {
