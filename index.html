@@ -648,6 +648,7 @@ function pave(mat) {
   return mat;
 }
 pave(DAY_MATS.deck);
+const DECK_NIGHT = pave(MATS.stone.clone());   // the paving and the rose also show by night
 lawnify(MATS.grass, 0.6);   // at night: same pattern, quieter
 
 // Magic: day colours under coloured floodlights, dark roofs for the LEDs, warm windows
@@ -1125,6 +1126,79 @@ const grottoMist = (() => {
 })();
 scene.add(grottoMist);
 
+// ---------- Bridge lanterns: wrought-iron lamp posts on the four square pillars of the balconies ----------
+// Each lantern is parented to its balcony handrail, in model coordinates (z up), so it follows the explode.
+const LANTERN_POSTS = [[-335.8, -36.5], [-289.8, -36.5], [-335.8, 35.5], [-289.8, 35.5]];   // centres of the pillar caps
+const LANTERN_TOP = -53.4;                                                                   // height of the caps
+const lanternIron = new THREE.MeshStandardMaterial({ color: 0x1d1d22, roughness: 0.45, metalness: 0.7, flatShading: true });
+const lanternGlass = new THREE.MeshStandardMaterial({ color: 0xfff1cc, roughness: 0.2, emissive: 0xffc46a, emissiveIntensity: 0.2,
+  transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+const lanternGroup = [];
+// a flat curl of iron: starts at the stem and winds inwards (r shrinks as it turns)
+class Scroll extends THREE.Curve {
+  constructor(r, turns, a0, flip) { super(); Object.assign(this, { r, turns, a0, flip }); }
+  getPoint(t, out = new THREE.Vector3()) {
+    const a = this.a0 + this.flip * t * this.turns * Math.PI * 2, r = this.r * (1 - 0.72 * t);
+    return out.set(Math.cos(a) * r, Math.sin(a) * r, 0);
+  }
+}
+function makeLantern() {
+  const g = new THREE.Group();
+  const add = (geo, mat, x, y, z, ry = 0, rx = 0) => {
+    const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, ry, 0); m.castShadow = true; g.add(m); return m;
+  };
+  const scroll = (r, turns, a0, flip) => new THREE.TubeGeometry(new Scroll(r, turns, a0, flip), 28, 0.28, 5, false);
+  add(new THREE.BoxGeometry(5.5, 0.8, 5.5), lanternIron, 0, 0.4, 0);                       // plate on the pillar
+  add(new THREE.CylinderGeometry(0.75, 1.05, 19, 6), lanternIron, 0, 10, 0);               // stem
+  for (let k = 0; k < 9; k++) {                                                             // little leaves up the stem
+    const a = k * 2.4, leaf = add(new THREE.ConeGeometry(0.35, 1.2, 4), lanternIron, Math.cos(a) * 0.9, 4 + k * 1.6, Math.sin(a) * 0.9);
+    leaf.rotation.z = -Math.cos(a) * 1.1; leaf.rotation.x = Math.sin(a) * 1.1;
+  }
+  for (let side = 0; side < 4; side++) {                                                     // the big C-scrolls at the foot, on four sides
+    const ry = side * Math.PI / 2;
+    const big = add(scroll(3.6, 1.15, Math.PI, -1), lanternIron, 0, 4.2, 0, ry);
+    big.position.x = Math.cos(ry) * 3.7; big.position.z = -Math.sin(ry) * 3.7;
+    const small = add(scroll(1.4, 1.0, 0, 1), lanternIron, 0, 15.5, 0, ry);                 // and small curls under the lamp
+    small.position.x = Math.cos(ry) * 1.6; small.position.z = -Math.sin(ry) * 1.6;
+  }
+  add(new THREE.CylinderGeometry(2.6, 1.2, 1.2, 6), lanternIron, 0, 19.6, 0);              // cup under the lamp
+  add(new THREE.CylinderGeometry(3.7, 2.6, 8, 6, 1, true), lanternGlass, 0, 24.2, 0);      // glass, widening upwards
+  for (let k = 0; k < 6; k++) {   // frame uprights, on the glass's edges (three.js puts cylinder corners at x = r sin θ, z = r cos θ)
+    const a = k * Math.PI / 3, lean = Math.atan2(3.7 - 2.6, 8);   // the glass widens by 1.1 over its 8 of height
+    const up = add(new THREE.BoxGeometry(0.4, 8.3, 0.4), lanternIron, Math.sin(a) * 3.3, 24.2, Math.cos(a) * 3.3);
+    up.rotation.set(lean * Math.cos(a), 0, -lean * Math.sin(a));   // top leaning outwards, like the glass
+  }
+  add(new THREE.CylinderGeometry(4.8, 4.2, 1.0, 6), lanternIron, 0, 28.7, 0);              // overhanging cornice
+  add(new THREE.ConeGeometry(4.3, 4.6, 6), lanternIron, 0, 31.5, 0);                       // roof
+  for (let k = 0; k < 6; k++) {                                                             // little finials at the corners
+    const a = k * Math.PI / 3;
+    add(new THREE.ConeGeometry(0.3, 1.6, 4), lanternIron, Math.cos(a) * 4.4, 30, Math.sin(a) * 4.4);
+  }
+  add(new THREE.CylinderGeometry(0.35, 0.5, 3, 5), lanternIron, 0, 35, 0);                 // spire
+  add(new THREE.SphereGeometry(0.6, 6, 4), lanternIron, 0, 36.8, 0);
+  add(new THREE.ConeGeometry(0.4, 2, 4), lanternIron, 0, 38.6, 0);
+  g.rotation.x = Math.PI / 2;   // built y-up; the model is z-up
+  return g;
+}
+function addBridgeLanterns() {
+  const rails = parts.filter(p => p.mesh.userData.path === "BASE/Rampe d'acces" && /^Main courante balcon/.test(p.mesh.userData.name));
+  for (const [x, y] of LANTERN_POSTS) {
+    const rail = rails.find(r => (y < 0) === /droite/.test(r.mesh.userData.name)) ?? rails[0];
+    if (!rail) continue;
+    const lamp = makeLantern();
+    lamp.position.set(x, y, LANTERN_TOP);
+    rail.mesh.add(lamp);
+    lanternGroup.push(lamp);
+  }
+  setLanterns(mode);
+}
+function setLanterns(m) {
+  const T = THEMES[m];
+  for (const l of lanternGroup) l.visible = !T.paper && m !== 'stars';   // not on the blueprint sheet, nor in the starry void
+  const day = T.sky === SKY_DAY || T.sky === SKY_WINTER;
+  lanternGlass.emissiveIntensity = day ? 0.2 : T.sky === SKY_GOLDEN ? 1.2 : 3.0;
+}
+
 // ---------- Post-processing: soft glow ----------
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
@@ -1148,6 +1222,7 @@ function applyTheme(m) {
   ground.visible = T.ground !== null;
   if (ground.visible) ground.material.color.setHex(T.ground);
   setWater(m);
+  setLanterns(m);
   clouds.visible = !!T.clouds;
   setFountainLook(m);
   fountainsBtn.disabled = !moat.visible || !!moatUniforms.uFrozen.value;   // no moat, or frozen
@@ -1668,13 +1743,14 @@ async function loadCastle() {
     if (!/^ROCHERS\/Colline|^BASE\/Rampe d'acces|^BASE\/Bassin/.test(p.path)) all.union(geo.boundingBox);   // frame the castle itself, not the bridge or scenery in front
 
     const key = dayKey(p), bronze = isBronze(p);
-    const night = bronze ? BRONZE.night : MATS[p.mat] ?? MATS.stone, day = bronze ? BRONZE.day : DAY_MATS[key];
+    const night = bronze ? BRONZE.night : key === 'deck' ? DECK_NIGHT : MATS[p.mat] ?? MATS.stone, day = bronze ? BRONZE.day : DAY_MATS[key];
     const mesh = new THREE.Mesh(geo, mode === 'day' ? day : night);
     mesh.castShadow = mesh.receiveShadow = p.mat !== 'lantern';
     mesh.userData = { name: p.name, path: p.path, night, day, magic: bronze ? (key === 'roof' ? BRONZE.magic : BRONZE.day) : MAGIC_MATS[key] };
     castle.add(mesh);
     parts.push({ mesh, layerName: p.path.split('/')[0], key: subKey(p.path), dayKey: key });
   }
+  addBridgeLanterns();
 
   // Compute explode offsets now that we know the castle's footprint.
   const center = all.getCenter(new THREE.Vector3());
@@ -3098,7 +3174,9 @@ function pick(now) {
   mouse.set(pointer.clientX / innerWidth * 2 - 1, -pointer.clientY / innerHeight * 2 + 1);
   ray.setFromCamera(mouse, camera);
   const hit = ray.intersectObject(castle, true)[0];
-  setHover(hit ? hit.object : null);
+  let obj = hit ? hit.object : null;
+  while (obj && !obj.userData.path) obj = obj.parent;   // a lamp (or other add-on) counts as the part it stands on
+  setHover(obj && obj !== castle ? obj : null);
   if (hovered) {
     label.style.left = pointer.clientX + 14 + 'px';
     label.style.top = pointer.clientY + 14 + 'px';
