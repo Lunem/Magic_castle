@@ -404,7 +404,7 @@ const DAY_MATS = {
   iron:    std(0x2c2c33, 0.4, 0.8),
   grass:   std(0x4f9a36, 1),
   hedge:   std(0x2f7029, 0.95),          // topiary trees: dark clipped foliage
-  rock:    std(0xd3c7b4, 0.95),     // warm sandstone grey
+  rock:    std(0xbab8b2, 0.95),     // cool grey rockwork
   lantern: std(0xf4e6b8, 0.3, 0.2, { emissive: 0xffd98a, emissiveIntensity: 0.25 }),
   water:   waterMat(0x3fae9a, 0.1, 0.15),    // green-turquoise, like the basin on the photos
 };
@@ -485,6 +485,81 @@ function leafify(mat) {
   return mat;
 }
 leafify(DAY_MATS.hedge);
+
+// Rock: tall angular columns (vertical joints), broken into offset blocks, each with its own shade and tilt,
+// over a fine grain, like the castle's rockwork. Model coordinates (z is up in the model).
+function stonify(mat) {
+  mat.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLP;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRW;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLP = position;\nvRW = (modelMatrix * vec4(position, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vLP; varying vec3 vRW; float rockH;
+        float rHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        float rNoise(vec3 p) {
+          vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(rHash(i), rHash(i + vec3(1, 0, 0)), f.x), mix(rHash(i + vec3(0, 1, 0)), rHash(i + vec3(1, 1, 0)), f.x), f.y),
+                     mix(mix(rHash(i + vec3(0, 0, 1)), rHash(i + vec3(1, 0, 1)), f.x), mix(rHash(i + vec3(0, 1, 1)), rHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+        }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          vec3 q = vLP;
+          // columns: a Voronoi pattern in the ground plane, extruded upwards (model z is up)
+          vec2 wq = q.xy + vec2(rNoise(q * 0.02), rNoise(q * 0.02 + 7.0)) * 18.0   // wobbly, uneven columns
+                  + vec2(0.18, 0.1) * q.z;                                          // leaning, not plumb
+          vec2 cq = wq / 21.0, cc = floor(cq), cf = fract(cq);
+          float d1 = 9.0, d2 = 9.0; vec2 id = cc;
+          for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            vec2 g = vec2(float(x), float(y));
+            vec2 o = vec2(rHash(vec3(cc + g, 1.0)), rHash(vec3(cc + g, 2.0))) * 0.8 + 0.1;
+            float dd = length(g + o - cf);
+            if (dd < d1) { d2 = d1; d1 = dd; id = cc + g; } else if (dd < d2) d2 = dd;
+          }
+          float vJoint = 1.0 - smoothstep(0.02, 0.07, d2 - d1);             // vertical joints between columns
+          // each column breaks into blocks of its own height, offset from its neighbours
+          float bh = 40.0 + 70.0 * rHash(vec3(id, 3.0));
+          float zz = (q.z + (rNoise(q * 0.04) - 0.5) * 14.0) / bh + rHash(vec3(id, 4.0));   // breaks not quite level
+          float blk = floor(zz), bf = fract(zz);
+          float hJoint = 1.0 - smoothstep(0.0, 0.025, min(bf, 1.0 - bf));   // horizontal breaks
+          vec3 bid = vec3(id, blk);
+          float shade = rHash(bid + 5.0);
+          // a slight tilt per block: the light catches each slab differently
+          vec2 tilt = vec2(rHash(bid + 6.0), rHash(bid + 7.0)) - 0.5;
+          float grain = rNoise(q * 1.3) * 0.6 + rNoise(q * 3.1) * 0.4;
+          rockH = dot(q.xy, tilt) * 0.03 + (q.z * (rHash(bid + 8.0) - 0.5)) * 0.015 + grain * 0.1
+                - (vJoint + hJoint * 0.8) * 0.35;
+          vec3 c = diffuseColor.rgb * (0.8 + 0.3 * shade) * (0.9 + 0.2 * grain);
+          c *= 1.0 - 0.28 * max(vJoint, hJoint * 0.8);
+          {   // inside the grotto the rock is in deep shade
+            float pd = 1e9;
+            ${GROTTO_PATH.slice(0, -1).map(([ax, az], k) => { const [bx, bz] = GROTTO_PATH[k + 1];
+              return `{ vec2 a = vec2(${ax}.0, ${az}.0), ab = vec2(${bx - ax}.0, ${bz - az}.0);
+                float t = clamp(dot(vRW.xz - a, ab) / dot(ab, ab), 0.0, 1.0); pd = min(pd, length(vRW.xz - a - ab * t)); }`; }).join('\n')}
+            float cave = smoothstep(-205.0, -170.0, vRW.x) * (1.0 - smoothstep(70.0, 105.0, vRW.x))
+                       * (1.0 - smoothstep(32.0, 50.0, pd)) * (1.0 - smoothstep(55.0, 85.0, vRW.y));
+            // the tunnel runs along x: its walls and ceiling face sideways or down, while the outer faces
+            // around the entrance and the exit face along x. Those stay in daylight.
+            vec3 fn = normalize(cross(dFdx(vRW), dFdy(vRW)));
+            cave *= 1.0 - smoothstep(0.45, 0.7, abs(fn.x));
+            c *= 1.0 - 0.8 * cave;
+          }
+          diffuseColor.rgb = c;
+        }`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        {
+          vec3 dpx = dFdx(-vViewPosition), dpy = dFdy(-vViewPosition);
+          float dhx = dFdx(rockH), dhy = dFdy(rockH);
+          vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx);
+          float det = dot(dpx, r1);
+          normal = normalize(abs(det) * normal - sign(det) * (dhx * r1 + dhy * r2) * 2.5);
+        }`);
+  };
+  mat.customProgramCacheKey = () => 'rock';
+  return mat;
+}
+stonify(DAY_MATS.rock);
 lawnify(MATS.grass, 0.6);   // at night: same pattern, quieter
 
 // Magic: day colours under coloured floodlights, dark roofs for the LEDs, warm windows
@@ -726,6 +801,10 @@ const moatBanks = (() => {
 scene.add(moatBanks);
 // The lawn gets a hole where the moat is
 const lawnUniforms = { uLawn: { value: 1 } };   // 1: grass, 0.4: snow (soft unevenness only), 0: paper
+// The way through the grotto (its centre line): the floor under the rocks and the mist follow it
+const GROTTO_PATH = [[-410, -172], [-385, -181], [-360, -185],   // starts halfway between the lawn and the grotto
+  [-320, -180], [-280, -172], [-240, -163], [-200, -155], [-120, -170], [0, -200], [110, -221], [190, -226]];
+lawnUniforms.uPath = { value: GROTTO_PATH.map(([x, z]) => new THREE.Vector2(x, z)) };
 ground.material.onBeforeCompile = sh => {
   Object.assign(sh.uniforms, moatUniforms, lawnUniforms);
   sh.vertexShader = sh.vertexShader
@@ -733,7 +812,7 @@ ground.material.onBeforeCompile = sh => {
     .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <common>', `#include <common>
-      varying vec3 vGW; uniform sampler2D uMoat; uniform vec4 uMoatBox; uniform float uHole, uLawn;
+      varying vec3 vGW; uniform sampler2D uMoat; uniform vec4 uMoatBox; uniform float uHole, uLawn; uniform vec2 uPath[${GROTTO_PATH.length}];
       float gHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float gNoise(vec2 p) {
         vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -751,6 +830,22 @@ ground.material.onBeforeCompile = sh => {
         float band = smoothstep(-0.12, 0.12, sin(vGW.x * 3.14159 / 55.0));                            // mowing stripes, across the view
         c *= 1.0 + step(0.9, uLawn) * 0.07 * (band * 2.0 - 1.0);
         diffuseColor.rgb = mix(diffuseColor.rgb, c, uLawn);
+      }
+      if (uLawn > 0.0) {   // the grotto's floor: dark, rough, damp stone under the rocks
+        float pd = 1e9;
+        for (int i = 0; i < ${GROTTO_PATH.length - 1}; i++) {
+          vec2 a = uPath[i], b = uPath[i + 1], ab = b - a;
+          float t = clamp(dot(vGW.xz - a, ab) / dot(ab, ab), 0.0, 1.0);
+          pd = min(pd, length(vGW.xz - a - ab * t));
+        }
+        float cave = smoothstep(-210.0, -180.0, vGW.x) * (1.0 - smoothstep(70.0, 110.0, vGW.x))
+                   * (1.0 - smoothstep(30.0, 45.0, pd));
+        if (cave > 0.0) {
+          float n = gNoise(vGW.xz * 0.12) * 0.5 + gNoise(vGW.xz * 0.5) * 0.3 + gNoise(vGW.xz * 1.6) * 0.2;
+          vec3 floorc = vec3(0.16, 0.16, 0.17) * (0.75 + 0.5 * n);
+          if (uLawn < 0.9) floorc = mix(floorc, diffuseColor.rgb, 0.6);
+          diffuseColor.rgb = mix(diffuseColor.rgb, floorc, cave);
+        }
       }`)
     .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
       if (uHole > 0.5) {
@@ -765,6 +860,8 @@ function setWater(m) {
   const T = THEMES[m], W = WATER[WATER_OF[m] ?? 'day'];
   moat.visible = moatBanks.visible = T.ground !== null && !T.paper;
   moatUniforms.uHole.value = moat.visible ? 1 : 0;
+  grottoMist.visible = moat.visible;   // with the ground: not on the blueprint sheet nor in the void
+  mistUniforms.uColor.value.setHex(T.sky === SKY_DAY || T.lightUi ? 0xb8c0ca : 0x6a6f9a);
   lawnUniforms.uLawn.value = T.paper ? 0 : T.snow ? 0.4 : 1;   // the lawn is only cut open where there is water
   moatUniforms.uShallow.value.setHex(W.shallow); moatUniforms.uDeep.value.setHex(W.deep);
   moatUniforms.uFoam.value.setHex(W.foam); moatUniforms.uSkyCol.value.setHex(W.sky);
@@ -896,6 +993,48 @@ const clouds = (() => {
   return group;
 })();
 scene.add(clouds);
+
+// ---------- Grotto mist: a few large soft puffs drifting slowly inside the cave ----------
+const mistUniforms = { uTime: { value: 0 }, uPR: { value: renderer.getPixelRatio() }, uColor: { value: new THREE.Color(0xdfe6ee) }, uAlpha: { value: 0.09 } };
+const grottoMist = (() => {
+  const inside = GROTTO_PATH.filter(([x]) => x >= -200 && x <= 110);   // the stretch under the rocks
+  const N = 70, pos = new Float32Array(N * 3), seed = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const t = Math.random() * (inside.length - 1), k = Math.floor(t), f = t - k;
+    const [ax, az] = inside[k], [bx, bz] = inside[Math.min(k + 1, inside.length - 1)];
+    pos.set([ax + (bx - ax) * f + (Math.random() - 0.5) * 20, 4 + Math.random() * 22, az + (bz - az) * f + (Math.random() - 0.5) * 30], i * 3);
+    seed.set([Math.random(), Math.random(), Math.random()], i * 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 3));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: mistUniforms, transparent: true, depthWrite: false,
+    vertexShader: `
+      attribute vec3 aSeed; uniform float uTime, uPR; varying float vA;
+      void main() {
+        float t = uTime * 0.05 + aSeed.x * 6.2832;
+        vec3 p = position + vec3(sin(t) * 10.0, sin(t * 1.3 + aSeed.y * 5.0) * 3.0, cos(t * 0.8) * 8.0);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = clamp((40.0 + 30.0 * aSeed.z) * uPR * 900.0 / -mv.z, 2.0, 400.0 * uPR);
+        vA = 0.6 + 0.4 * sin(uTime * 0.3 + aSeed.y * 6.2832);   // slowly thickening and thinning
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor; uniform float uAlpha; varying float vA;
+      void main() {
+        float d = length(gl_PointCoord - 0.5) * 2.0;
+        float a = (1.0 - smoothstep(0.0, 1.0, d)); a *= a * uAlpha * vA;
+        if (a < 0.002) discard;
+        gl_FragColor = vec4(uColor, a);
+      }`,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  pts.renderOrder = 3;
+  return pts;
+})();
+scene.add(grottoMist);
 
 // ---------- Post-processing: soft glow ----------
 const composer = new EffectComposer(renderer);
@@ -2919,6 +3058,7 @@ renderer.setAnimationLoop(() => {
   starUniforms.uTime.value = castleStarUniforms.uTime.value = waterUniforms.uWaterTime.value = now / 1000;
   updateFireworks(now / 1000);
   updateFountains(now / 1000, dt);
+  mistUniforms.uTime.value = now / 1000;
   if (clouds.visible) clouds.rotation.y += dt * 0.006;   // a slow drift, one turn in ~17 min
   updateShine(now / 1000);
   updateTales(now / 1000, dt);
