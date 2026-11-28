@@ -455,8 +455,8 @@ const THEMES = {
     hemi: [0x7d86ff, 0x1a0f2e, 0.9], key: [0xc6d4ff, 2.4, -700, 1100, 500], rim: [0x9a6bff, 1.1],
     ground: 0x0d0c22, bloom: [0.55, 0.82], stars: true, moon: true, title: 'Castle by Night', fade: '#05050f' },
   day:   { sky: SKY_DAY, fog: 0xcfe2f6, fogDensity: 0.00013, exposure: 1.0,
-    hemi: [0xd8e8ff, 0x6d7b58, 1.4], key: [0xfff0d8, 3.2, 900, 1500, 700], rim: [0xbcd4ff, 0.5],
-    ground: 0x6c9a4c, bloom: [0.12, 0.95], stars: false, title: 'Castle by Day', fade: '#eef3fb' },
+    hemi: [0xd8e8ff, 0x6d7b58, 1.1], key: [0xfff0d8, 2.7, -1150, 1350, 800], rim: [0xbcd4ff, 0.5],   // sun in front, on the drawbridge side, a little to the right for relief
+    ground: 0x6c9a4c, bloom: [0.12, 0.95], stars: false, clouds: true, title: 'Castle by Day', fade: '#eef3fb' },
   stars: { sky: SKY_VOID, fog: 0x000000, fogDensity: 0, exposure: 1.0,
     hemi: [0x7d86ff, 0x1a0f2e, 0.9], key: [0xc6d4ff, 2.4, -700, 1100, 500], rim: [0x9a6bff, 1.1],
     ground: null, bloom: [0.85, 0.1], stars: false, voidStars: true, skyDim: 0.5, skySize: 0.65, floating: true,
@@ -534,6 +534,7 @@ scene.add(ground);
 // The map gives, for each point of the ground, how far it is from the shore: the shader uses it
 // for the outline, the shallow-to-deep colour, the foam along the banks and the waves breaking on them.
 const MOAT_BOUNDS = [-800, 320, -600, 720];   // x0, x1, z0, z1, as in tools/make_moat.py
+const MOAT_LEVEL = -6, MOAT_DEPTH = 16, MOAT_WALL = 5;   // the moat is dug: water 6 below the lawn, stone banks dropping over 5 units
 const WATER = {   // per look: shallow, deep, foam, reflected sky, opacity, frozen
   day:      { shallow: 0x0b7a82, deep: 0x03234d, foam: 0xf4fbff, sky: 0x8fbce8, alpha: 0.95 },
   golden:   { shallow: 0x9a6a62, deep: 0x1f2660, foam: 0xfff0d8, sky: 0xffb27a, alpha: 0.92 },
@@ -549,7 +550,7 @@ const moatUniforms = {
   uMoat: { value: moatTex },
   uMoatBox: { value: new THREE.Vector4(MOAT_BOUNDS[0], MOAT_BOUNDS[2], MOAT_BOUNDS[1] - MOAT_BOUNDS[0], MOAT_BOUNDS[3] - MOAT_BOUNDS[2]) },
   uShallow: { value: new THREE.Color() }, uDeep: { value: new THREE.Color() }, uFoam: { value: new THREE.Color() },
-  uSkyCol: { value: new THREE.Color() }, uAlpha: { value: 0.9 }, uFrozen: { value: 0 },
+  uSkyCol: { value: new THREE.Color() }, uAlpha: { value: 0.9 }, uFrozen: { value: 0 }, uHole: { value: 0 },
 };
 const moatMat = new THREE.MeshStandardMaterial({ roughness: 0.18, metalness: 0, transparent: true });
 moatMat.onBeforeCompile = sh => {
@@ -614,13 +615,58 @@ moatMat.onBeforeCompile = sh => {
 moatMat.customProgramCacheKey = () => 'moat';
 const moat = new THREE.Mesh(new THREE.PlaneGeometry(MOAT_BOUNDS[1] - MOAT_BOUNDS[0], MOAT_BOUNDS[3] - MOAT_BOUNDS[2]), moatMat);
 moat.rotation.x = -Math.PI / 2;
-moat.position.set((MOAT_BOUNDS[0] + MOAT_BOUNDS[1]) / 2, 1.2, (MOAT_BOUNDS[2] + MOAT_BOUNDS[3]) / 2);
+moat.position.set((MOAT_BOUNDS[0] + MOAT_BOUNDS[1]) / 2, MOAT_LEVEL, (MOAT_BOUNDS[2] + MOAT_BOUNDS[3]) / 2);
 moat.receiveShadow = true;
 moat.renderOrder = 1;
 scene.add(moat);
+// Stone banks: a grid over the moat, pushed down by the distance map (steep near the shore, flat bottom)
+const moatBanks = (() => {
+  const w = MOAT_BOUNDS[1] - MOAT_BOUNDS[0], d = MOAT_BOUNDS[3] - MOAT_BOUNDS[2];
+  const geo = new THREE.PlaneGeometry(w, d, Math.round(w / 2), Math.round(d / 2));
+  const mat = new THREE.MeshStandardMaterial({ color: 0xcfc4b0, roughness: 0.95, flatShading: true });   // pale dressed stone
+  mat.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, moatUniforms);
+    sh.uniforms.uDepth = { value: MOAT_DEPTH }; sh.uniforms.uWall = { value: MOAT_WALL };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uMoat; uniform vec4 uMoatBox; uniform float uDepth, uWall;\nvarying float vSd;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vec3 bw = (modelMatrix * vec4(position, 1.0)).xyz;
+        vSd = (texture2D(uMoat, (bw.xz - uMoatBox.xy) / uMoatBox.zw).r * 255.0 - 128.0) * 0.5;
+        transformed.z -= 0.4 + uDepth * smoothstep(0.0, uWall, vSd);   // plane's local z is world up; just under the lawn outside`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vSd;')
+      .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (vSd < -1.5) discard;   // outside: the lawn is there');
+  };
+  mat.customProgramCacheKey = () => 'moatBanks';
+  const m = new THREE.Mesh(geo, mat);
+  m.rotation.x = -Math.PI / 2;
+  m.position.set((MOAT_BOUNDS[0] + MOAT_BOUNDS[1]) / 2, 0, (MOAT_BOUNDS[2] + MOAT_BOUNDS[3]) / 2);
+  m.receiveShadow = true;
+  m.visible = false;
+  return m;
+})();
+scene.add(moatBanks);
+// The lawn gets a hole where the moat is
+ground.material.onBeforeCompile = sh => {
+  Object.assign(sh.uniforms, moatUniforms);
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vGW;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vGW; uniform sampler2D uMoat; uniform vec4 uMoatBox; uniform float uHole;')
+    .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+      if (uHole > 0.5) {
+        vec2 guv = (vGW.xz - uMoatBox.xy) / uMoatBox.zw;
+        if (all(greaterThan(guv, vec2(0.0))) && all(lessThan(guv, vec2(1.0)))
+            && texture2D(uMoat, guv).r * 255.0 > 128.5) discard;
+      }`);
+};
+ground.material.customProgramCacheKey = () => 'groundHole';
+
 function setWater(m) {
   const T = THEMES[m], W = WATER[WATER_OF[m] ?? 'day'];
-  moat.visible = T.ground !== null && !T.paper;
+  moat.visible = moatBanks.visible = T.ground !== null && !T.paper;
+  moatUniforms.uHole.value = moat.visible ? 1 : 0;   // the lawn is only cut open where there is water
   moatUniforms.uShallow.value.setHex(W.shallow); moatUniforms.uDeep.value.setHex(W.deep);
   moatUniforms.uFoam.value.setHex(W.foam); moatUniforms.uSkyCol.value.setHex(W.sky);
   moatUniforms.uAlpha.value = W.alpha; moatUniforms.uFrozen.value = W.frozen ?? 0;
@@ -630,7 +676,7 @@ function setWater(m) {
 // Each jet is a stream of droplets thrown up and falling back (a parabola per droplet, all in the
 // vertex shader). The heights ripple from jet to jet like a wave, as in the castle's water show.
 const FOUNTAIN_JETS = [   // x, z on the moat's centre line, ~30 units apart
-  [-567, -349], [-542, -333], [-516, -318], [-496, -297], [-489, -268], [-493, -238], [-476, -218], [-453, -199], [-431, -178], [-407, -160],
+  [-567, -349], [-542, -333], [-516, -318], [-496, -297], [-489, -268], [-493, -238], [-476, -218], [-453, -199],
   [-388, 126], [-409, 147], [-427, 171], [-428, 199], [-408, 221], [-383, 238], [-357, 253], [-332, 269], [-306, 285], [-283, 303], [-258, 321], [-235, 340],
 ];
 const FOUNTAIN_LOOK = {   // droplet colour, opacity, additive (lit by night)
@@ -675,7 +721,7 @@ const fountains = (() => {
         float up = 4.0 * s * (1.0 - s);                           // parabola
         float a = aSeed.z * 6.2832;
         float spread = (1.2 + h * 0.05) * s * s * (0.3 + aSeed.w); // the column widens as it falls back
-        vec3 p = vec3(aJet.x + cos(a) * spread, 1.5 + h * up, aJet.y + sin(a) * spread);
+        vec3 p = vec3(aJet.x + cos(a) * spread, ${MOAT_LEVEL.toFixed(1)} + h * up, aJet.y + sin(a) * spread);
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mv;
         float size = mix(2.6, 9.0, s * s) * (0.6 + aSeed.w);          // fine at the nozzle, misty coming down
@@ -719,6 +765,39 @@ function updateFountains(t, dt) {
   fountains.visible = on.value > 0.001;
 }
 
+// ---------- Clouds (daylight): faceted cumulus drifting slowly around the castle ----------
+const clouds = (() => {
+  const group = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true,
+    emissive: 0xdce6f4, emissiveIntensity: 0.45 });   // a little self-light so their bellies stay soft grey, not dark
+  const blob = new THREE.IcosahedronGeometry(1, 1);
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;   // fixed sky: same clouds on every visit
+  for (let c = 0; c < 22; c++) {
+    const cloud = new THREE.Group();
+    const n = 5 + Math.floor(rnd() * 5), len = 180 + rnd() * 220;
+    for (let i = 0; i < n; i++) {
+      const t = n > 1 ? i / (n - 1) : 0.5;
+      const r = (55 + rnd() * 55) * (1 - Math.abs(t - 0.5) * 0.9);   // biggest puffs in the middle
+      const m = new THREE.Mesh(blob, mat);
+      m.position.set((t - 0.5) * len, r * 0.25 + rnd() * 20, (rnd() - 0.5) * 70);
+      m.scale.set(r * (1 + rnd() * 0.4), r * 0.8, r);
+      cloud.add(m);
+    }
+    const flat = new THREE.Mesh(blob, mat);   // a flat base under the puffs
+    flat.scale.set(len * 0.55, 22, 60); flat.position.y = 5;
+    cloud.add(flat);
+    const a = rnd() * Math.PI * 2, d = 2500 + rnd() * 1400;
+    cloud.position.set(Math.cos(a) * d, 620 + rnd() * 520, Math.sin(a) * d);   // just above the horizon from the usual views
+    cloud.rotation.y = -a + Math.PI / 2 + (rnd() - 0.5) * 0.6;   // long side roughly facing the castle
+    const k = 0.8 + rnd() * 0.6; cloud.scale.setScalar(k);
+    group.add(cloud);
+  }
+  group.visible = false;
+  return group;
+})();
+scene.add(clouds);
+
 // ---------- Post-processing: soft glow ----------
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
@@ -742,6 +821,7 @@ function applyTheme(m) {
   ground.visible = T.ground !== null;
   if (ground.visible) ground.material.color.setHex(T.ground);
   setWater(m);
+  clouds.visible = !!T.clouds;
   setFountainLook(m);
   fountainsBtn.disabled = !moat.visible || !!moatUniforms.uFrozen.value;   // no moat, or frozen
   bloom.strength = T.bloom[0]; bloom.threshold = T.bloom[1];
@@ -2740,6 +2820,7 @@ renderer.setAnimationLoop(() => {
   starUniforms.uTime.value = castleStarUniforms.uTime.value = waterUniforms.uWaterTime.value = now / 1000;
   updateFireworks(now / 1000);
   updateFountains(now / 1000, dt);
+  if (clouds.visible) clouds.rotation.y += dt * 0.006;   // a slow drift, one turn in ~17 min
   updateShine(now / 1000);
   updateTales(now / 1000, dt);
   updateXmas(now / 1000);
