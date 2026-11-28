@@ -144,10 +144,20 @@
   .height input::-moz-range-thumb { width: 43px; height: 27px; border: 0; border-radius: 0;
     background: url(ui/slider-cloud.svg?v=2) center / 43px 27px no-repeat; }
   .height input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-  @media (max-width: 720px) { .height { right: 8px; width: 58px; padding: 10px 4px; top: calc(96px + env(safe-area-inset-top)); transform: none; } .height input { height: 140px; } }
+  /* Phones: the height control lives inside the menu panel, as a horizontal slider (see the script) */
+  .ui .height, body.paper .ui .height { position: static; transform: none; flex-direction: row; width: auto; align-self: stretch;
+    padding: 2px 10px; gap: 12px; right: auto; font: 8px/14px Peralta, Georgia, serif; letter-spacing: 1.32px; color: var(--dim); }
+  .ui .height .rail { flex: 1; }
+  .ui .height input { writing-mode: horizontal-tb; direction: ltr; width: 100%; height: 43px; }
+  .ui .height input::-webkit-slider-runnable-track { width: 100%; height: 43px; }
+  .ui .height input::-moz-range-track { width: 100%; height: 43px; }
+  .ui .height .rail::before, body.paper .ui .height .rail::before { top: 50%; bottom: auto; left: 0; right: 0; width: auto; height: 14px;
+    margin: -7px 0 0; border-radius: 50px; background: linear-gradient(90deg, color-mix(in srgb, var(--dim) 40%, transparent), var(--dim)); }
+  .ui .height .rail::after { display: none; }
+  body.paper .ui .height input::-webkit-slider-thumb { width: 43px; height: 27px; background: url(ui/slider-cloud.svg?v=2) center / 43px 27px no-repeat; }
+  body.paper .ui .height input::-moz-range-thumb { width: 43px; height: 27px; background: url(ui/slider-cloud.svg?v=2) center / 43px 27px no-repeat; }
   /* Blueprint: the height control becomes a graduated ink scale with a draughtsman's cursor */
   body.paper .height { right: 44px; color: rgba(52, 51, 61, .85); font: italic 9px/14px Georgia, "Times New Roman", serif; letter-spacing: .1em; }   /* clear of the sheet frame */
-  @media (max-width: 720px) { body.paper .height { right: 30px; } }
   /* Blueprint: the title drawn in outline, like lettering traced on the sheet */
   body.paper h1 { color: transparent; -webkit-text-stroke: 1.2px rgba(52, 51, 61, .85); paint-order: stroke fill; }
   body.cyan h1 { -webkit-text-stroke-color: rgba(238, 244, 255, .9); }
@@ -436,6 +446,7 @@ function lawnify(mat, amount = 1) {
           vec3 c = diffuseColor.rgb * (0.82 + 0.34 * big) * (0.9 + 0.2 * mid) * (0.86 + 0.28 * fine);
           c = mix(c, c * vec3(1.18, 1.08, 0.7), smoothstep(0.62, 0.85, big) * 0.5);        // sun-dried spots
           float band = smoothstep(-0.15, 0.15, sin((q.x + q.y) * 0.7071 * 3.14159 / 16.0)); // diagonal mowing stripes
+          band = mix(band, 0.5, smoothstep(0.15, 0.5, fwidth((q.x + q.y) * 0.7071 / 16.0)));
           c *= 1.0 + 0.09 * (band * 2.0 - 1.0);
           float tuft = smoothstep(0.78, 0.95, lNoise(q * 0.35 + 11.0));                   // a few darker, thicker tufts
           c *= 1.0 - 0.12 * tuft;
@@ -519,12 +530,13 @@ function stonify(mat) {
             float dd = length(g + o - cf);
             if (dd < d1) { d2 = d1; d1 = dd; id = cc + g; } else if (dd < d2) d2 = dd;
           }
-          float vJoint = 1.0 - smoothstep(0.02, 0.07, d2 - d1);             // vertical joints between columns
+          float jfade = 1.0 - smoothstep(0.04, 0.16, length(fwidth(cq)));    // joints thinner than a pixel fade out (no shimmer)
+          float vJoint = (1.0 - smoothstep(0.02, 0.07, d2 - d1)) * jfade;  // vertical joints between columns
           // each column breaks into blocks of its own height, offset from its neighbours
           float bh = 40.0 + 70.0 * rHash(vec3(id, 3.0));
           float zz = (q.z + (rNoise(q * 0.04) - 0.5) * 14.0) / bh + rHash(vec3(id, 4.0));   // breaks not quite level
           float blk = floor(zz), bf = fract(zz);
-          float hJoint = 1.0 - smoothstep(0.0, 0.025, min(bf, 1.0 - bf));   // horizontal breaks
+          float hJoint = (1.0 - smoothstep(0.0, 0.025, min(bf, 1.0 - bf))) * (1.0 - smoothstep(0.02, 0.08, fwidth(zz)));   // horizontal breaks
           vec3 bid = vec3(id, blk);
           float shade = rHash(bid + 5.0);
           // a slight tilt per block: the light catches each slab differently
@@ -616,6 +628,7 @@ function pave(mat) {
             if (pHash(sid + 9.1) > 0.6) { sid.y += step(0.5, fv) * 0.5; fv = fract(fv * 2.0); }
             float jw = 0.05;
             float joint = smoothstep(0.0, jw * S / ((hi - lo) * S), min(fu, 1.0 - fu)) * smoothstep(0.0, 0.06, min(fv, 1.0 - fv));
+            joint = mix(joint, 0.85, smoothstep(0.1, 0.35, length(fwidth(q / S))));   // far away: an even tone, not flickering lines
             float shade = pHash(sid + 3.3);
             float grain = pHash(floor(q * 3.0) + sid);
             vec3 stone = mix(vec3(0.2, 0.21, 0.2), vec3(0.34, 0.35, 0.33), shade) * (0.92 + 0.16 * grain);
@@ -919,6 +932,7 @@ ground.material.onBeforeCompile = sh => {
         vec3 c = diffuseColor.rgb * (0.84 + 0.3 * big) * (0.93 + 0.14 * mid) * (1.0 + (fine - 0.5) * 0.22 * near);
         c = mix(c, c * vec3(1.15, 1.07, 0.72), smoothstep(0.6, 0.85, big) * 0.45 * step(0.9, uLawn));   // sun-dried patches
         float band = smoothstep(-0.12, 0.12, sin(vGW.x * 3.14159 / 55.0));                            // mowing stripes, across the view
+        band = mix(band, 0.5, smoothstep(0.15, 0.5, fwidth(vGW.x / 55.0)));                          // ...fading where they'd alias
         c *= 1.0 + step(0.9, uLawn) * 0.07 * (band * 2.0 - 1.0);
         diffuseColor.rgb = mix(diffuseColor.rgb, c, uLawn);
       }
@@ -1201,7 +1215,9 @@ function setLanterns(m) {
 }
 
 // ---------- Post-processing: soft glow ----------
-const composer = new EffectComposer(renderer);
+// The composer's own buffers are multisampled: the renderer's antialias flag doesn't reach post-processing
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
+  ...renderer.getDrawingBufferSize(new THREE.Vector2()).toArray(), { type: THREE.HalfFloatType, samples: 4 }));
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.6, 0.82);
 // Guard before the glow: a single invalid pixel (NaN, from a degenerate normal on some GPUs) would be
@@ -3062,6 +3078,14 @@ function updateExplode(dt) {
   heightCtl.addEventListener('focusin', show); heightCtl.addEventListener('focusout', () => hideSoon());                      // keyboard users get the menu as soon as they tab into it
   ui.addEventListener('focusout', () => hideSoon());
   show(); hideSoon(2500);                                    // shown briefly on arrival so people see it exists
+}
+
+// ---------- Phones: the height control moves into the menu panel (no room for it beside the panel) ----------
+{
+  const heightCtl = document.querySelector('.height'), ui = document.querySelector('.ui'), phone = matchMedia('(max-width: 720px)');
+  const home = heightCtl.nextSibling;
+  const place = () => phone.matches ? ui.prepend(heightCtl) : home.parentNode.insertBefore(heightCtl, home);
+  phone.addEventListener('change', place); place();
 }
 
 // ---------- Phone menu: the controls fold into a burger button ----------
