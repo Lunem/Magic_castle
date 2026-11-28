@@ -247,6 +247,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 
 const MODEL_URL = 'models/castle.bin.gz';
 
@@ -479,7 +480,7 @@ function leafify(mat) {
           vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx);
           float det = dot(dpx, r1);
           vec3 grad = sign(det) * (dhx * r1 + dhy * r2);
-          normal = normalize(abs(det) * normal - grad * 9.0);
+          vec3 nb = abs(det) * normal - grad * 9.0; if (dot(nb, nb) > 1e-24) normal = normalize(nb);
         }`);
   };
   mat.customProgramCacheKey = () => 'leaf';
@@ -542,7 +543,7 @@ function stonify(mat) {
                        * (1.0 - smoothstep(32.0, 50.0, pd)) * (1.0 - smoothstep(55.0, 85.0, vRW.y));
             // the tunnel runs along x: its walls and ceiling face sideways or down, while the outer faces
             // around the entrance and the exit face along x. Those stay in daylight.
-            vec3 fn = normalize(cross(dFdx(vRW), dFdy(vRW)));
+            vec3 fc = cross(dFdx(vRW), dFdy(vRW)); vec3 fn = fc / max(length(fc), 1e-12);
             cave *= 1.0 - smoothstep(0.45, 0.7, abs(fn.x));
             c *= 1.0 - 0.8 * cave;
           }
@@ -554,7 +555,7 @@ function stonify(mat) {
           float dhx = dFdx(rockH), dhy = dFdy(rockH);
           vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx);
           float det = dot(dpx, r1);
-          normal = normalize(abs(det) * normal - sign(det) * (dhx * r1 + dhy * r2) * 2.5);
+          vec3 nb = abs(det) * normal - sign(det) * (dhx * r1 + dhy * r2) * 2.5; if (dot(nb, nb) > 1e-24) normal = normalize(nb);
         }`);
   };
   mat.customProgramCacheKey = () => 'rock';
@@ -595,7 +596,7 @@ function pave(mat) {
         float pHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         {
-          vec3 fn = normalize(cross(dFdx(vLP), dFdy(vLP)));
+          vec3 fc = cross(dFdx(vLP), dFdy(vLP)); vec3 fn = fc / max(length(fc), 1e-12);
           float top = smoothstep(0.55, 0.8, abs(fn.z));          // model z is up
           paveH = 0.0;
           if (top > 0.0) {
@@ -641,7 +642,7 @@ function pave(mat) {
           float dhx = dFdx(paveH), dhy = dFdy(paveH);
           vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx);
           float det = dot(dpx, r1);
-          normal = normalize(abs(det) * normal - sign(det) * (dhx * r1 + dhy * r2) * 1.2);
+          vec3 nb = abs(det) * normal - sign(det) * (dhx * r1 + dhy * r2) * 1.2; if (dot(nb, nb) > 1e-24) normal = normalize(nb);
         }`);
   };
   mat.customProgramCacheKey = () => 'pave';
@@ -1203,6 +1204,18 @@ function setLanterns(m) {
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.6, 0.82);
+// Guard before the glow: a single invalid pixel (NaN, from a degenerate normal on some GPUs) would be
+// smeared by the bloom's blur into big black squares. Replace such pixels and cap extreme values.
+composer.addPass(new ShaderPass({
+  uniforms: { tDiffuse: { value: null } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
+    void main() {
+      vec4 c = texture2D(tDiffuse, vUv);
+      if (!(c.r == c.r) || !(c.g == c.g) || !(c.b == c.b) || !(c.a == c.a)) c = vec4(0.0, 0.0, 0.0, 1.0);
+      gl_FragColor = clamp(c, 0.0, 64.0);
+    }`,
+}));
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
