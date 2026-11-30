@@ -709,6 +709,104 @@ function leaded(mat, glow) {
 }
 DAY_MATS.leaded = leaded(new THREE.MeshStandardMaterial({ roughness: 0.12, metalness: 0.2, flatShading: true }), 0.0);
 const LEADED_NIGHT = leaded(new THREE.MeshStandardMaterial({ roughness: 0.2, metalness: 0, flatShading: true }), 0.35);
+// Roof slates: rows of scalloped slates, staggered, each one from a range of blues (a camaïeu, like
+// the real turrets), laid round the roof's own axis so they wrap round cones without seams.
+// 'diamond': the slates make nested diamonds in deep blue and teal (building E's hipped roof), laid
+// on each face instead. Worked out in the model (z up), so no UVs are needed. One material per roof,
+// for its axis (all share the same shader).
+function tiledRoof(mat, kind, round, axis = new THREE.Vector2(), goldZ = 1e9, ridges = 0) {
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.uAxis = { value: axis };
+    sh.uniforms.uGoldZ = { value: goldZ };
+    sh.uniforms.uRidges = { value: ridges };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRP;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRP = position;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vRP;
+        uniform vec2 uAxis;
+        uniform float uGoldZ, uRidges;
+        bool gilt;
+        float rHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        float rNoise(vec3 p) {   // smooth value noise
+          vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(rHash(i), rHash(i + vec3(1,0,0)), f.x), mix(rHash(i + vec3(0,1,0)), rHash(i + vec3(1,1,0)), f.x), f.y),
+                     mix(mix(rHash(i + vec3(0,0,1)), rHash(i + vec3(1,0,1)), f.x), mix(rHash(i + vec3(0,1,1)), rHash(i + vec3(1,1,1)), f.x), f.y), f.z);
+        }
+        vec3 slateBlue(float h) {   // tint over the roof's own blue: deep navy .. bright .. pale teal
+          return h < 0.3 ? mix(vec3(0.38, 0.42, 0.62), vec3(0.75, 0.8, 0.92), h / 0.3)    // deep navy
+               : h < 0.6 ? mix(vec3(0.9), vec3(1.05), (h - 0.6) / 0.3 + 1.0)             // the roof's own blue
+               : h < 0.85 ? mix(vec3(0.8, 1.2, 1.45), vec3(0.9, 1.3, 1.5), (h - 0.6) / 0.25)  // bright blue
+               :            vec3(1.2, 1.55, 1.4);                                          // pale teal-blue
+        }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          vec3 fc = cross(dFdx(vRP), dFdy(vRP)); float fl = length(fc);
+          vec3 fn = fl > 1e-12 ? fc / fl : vec3(0.0, 0.0, 1.0);
+          vec2 t2 = vec2(-fn.y, fn.x); float tl = length(t2);
+          t2 = tl > 1e-6 ? t2 / tl : vec2(1.0, 0.0);                  // across the face
+          ${kind === 'diamond' ? 'const float TW = 1.2, RH = 0.9;' : 'const float TW = 3.5, RH = 2.3;'}   // one slate (model units)
+          float up = vRP.z * 1.3;                                       // roughly the distance up the slope (roofs are steep)
+          float row = floor(up / RH);
+          vec2 ax = vRP.xy - uAxis;
+          float across = ${round ? 'atan(ax.y, ax.x) * max(length(ax), 0.5)' : 'dot(vRP.xy, t2)'};   // round the axis (cones), or across the face
+          float uu = across / TW + 0.5 * mod(row, 2.0);                 // every other row shifted half a slate
+          float col = floor(uu);
+          vec2 f = vec2(fract(uu), fract(up / RH));
+          float h = rHash(vec3(col, row, 1.0)), h2 = rHash(vec3(col + 7.3, row - 2.1, 3.0));
+          vec3 tint;
+          ${kind === 'diamond' ? `
+          // the motif drawn for it (334 px drawing): nested diamonds on a staggered lattice, 288 x 291 px,
+          // one more in the middle of each cell; 30 model units to 288 px. By distance from the nearest
+          // centre (|x| + |y|, px): small solid diamond, dark ring, big solid diamond with a pale edge,
+          // dark ring, thin outline, dark ground. Worked out point by point: the slates only shade it.
+          vec2 c = vec2(across, up) * (288.0 / 30.0);
+          const vec2 PER = vec2(288.0, 291.0);
+          vec2 q1 = c - floor(c / PER + 0.5) * PER, q2 = c - PER * 0.5 - floor((c - PER * 0.5) / PER + 0.5) * PER;
+          float d = min(abs(q1.x) + abs(q1.y), abs(q2.x) + abs(q2.y));
+          const vec3 DEEP = vec3(0.45, 0.48, 0.64), TEAL = vec3(1.05, 1.6, 0.95), PALE = vec3(1.3, 1.85, 1.15);
+          tint = d < 30.5 ? TEAL : d < 66.1 ? DEEP : d < 91.75 ? TEAL : d < 97.75 ? PALE : d < 113.7 ? DEEP : d < 124.7 ? TEAL : DEEP;
+          tint *= 0.94 + 0.12 * h2;` : kind === 'plain' ? `
+          tint = vec3(0.96 + 0.08 * h2);                               // one blue, barely varying` : `
+          tint = slateBlue(h) * (0.94 + 0.12 * h2);`}
+          float edge = f.y - 0.25 * (1.0 - pow(2.0 * f.x - 1.0, 2.0)); // rounded lower edge of the slate above
+          float w = max(fwidth(f.y), 0.02);
+          float shade = mix(0.82, 1.0, smoothstep(0.0, 0.06 + w, edge)) * mix(0.92, 1.0, smoothstep(0.0, 0.04 + w, min(f.x, 1.0 - f.x)));
+          diffuseColor.rgb *= tint * shade;
+          float rk = atan(ax.y, ax.x) * uRidges / 6.2831853;               // gilded hips: every 1/uRidges turn, from angle 0
+          gilt = vRP.z > uGoldZ || (uRidges > 0.0 && abs(rk - floor(rk + 0.5)) * 6.2831853 / uRidges * length(ax) < 0.4);
+          if (gilt) diffuseColor.rgb = vec3(0.69, 0.43, 0.068);           // gilded crown on top and hips (the gold parts' colour)
+        }`)
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n        if (gilt) metalnessFactor = 0.85;')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n        if (gilt) roughnessFactor = 0.3;');
+  };
+  mat.customProgramCacheKey = () => 'roofTiles' + kind + (round ? 'R' : '');
+  return mat;
+}
+// Slates on every roof but the Tour G pavilion (smooth panels with gold ribs, like the real one).
+// Tour F, building J, the keep and its turrets: slates of one blue; the other turrets: a camaïeu.
+// Cones and spires (finely faceted) have their slates laid round their axis, hipped roofs face by face.
+function roofTiles(p, key, geo, night) {
+  if (key !== 'roof' || p.path.startsWith('BATIMENTS/Tour G/')) return null;
+  const kind = p.path === 'BATIMENTS/Batiment E et tourelle N/Toiture batiment E' && p.name === 'Toit' ? 'diamond'
+    : /^(BATIMENTS\/Tour F|BATIMENTS\/Batiment J|DONJON)\//.test(p.path) ? 'plain' : 'tiles';
+  // a cone or spire has its surface turned every way; most of a hipped roof's faces a few ways only
+  const P = geo.attributes.position.array, I = geo.index.array, bins = new Float64Array(72);
+  let total = 0;
+  for (let t = 0; t < I.length; t += 3) {
+    const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, area = Math.hypot(nx, ny);   // area seen from the side
+    if (area < 1e-9) continue;
+    bins[((Math.round(Math.atan2(ny, nx) / (Math.PI / 36)) % 72) + 72) % 72] += area; total += area;
+  }
+  const top8 = [...bins].sort((x, y) => y - x).slice(0, 8).reduce((x, y) => x + y, 0);
+  const round = top8 < 0.7 * total;
+  const bb = geo.boundingBox, axis = new THREE.Vector2((bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2);
+  const oct = p.name === 'Toiture octogonale';   // the octagonal turret's roof carries its gilded crown, and gilded hips
+  return tiledRoof((night ? MATS : DAY_MATS).roof.clone(), kind, round, axis, oct ? 415 : 1e9, oct ? 8 : 0);
+}
 const DECK_NIGHT = pave(MATS.stone.clone());   // the paving and the rose also show by night
 lawnify(MATS.grass, 0.6);   // at night: same pattern, quieter
 
@@ -1997,7 +2095,8 @@ async function loadCastle() {
     if (!/^ROCHERS\/Colline|^BASE\/Rampe d'acces|^BASE\/Bassin/.test(p.path)) all.union(geo.boundingBox);   // frame the castle itself, not the bridge or scenery in front
 
     const key = dayKey(p), bronze = isBronze(p);
-    const night = bronze ? BRONZE.night : key === 'deck' ? DECK_NIGHT : key === 'leaded' ? LEADED_NIGHT : MATS[p.mat] ?? MATS.stone, day = bronze ? BRONZE.day : DAY_MATS[key];
+    const night = bronze ? BRONZE.night : key === 'deck' ? DECK_NIGHT : key === 'leaded' ? LEADED_NIGHT : roofTiles(p, key, geo, true) ?? MATS[p.mat] ?? MATS.stone,
+      day = bronze ? BRONZE.day : roofTiles(p, key, geo, false) ?? DAY_MATS[key];
     const mesh = new THREE.Mesh(geo, mode === 'day' ? day : night);
     mesh.castShadow = mesh.receiveShadow = p.mat !== 'lantern';
     mesh.userData = { name: p.name, path: p.path, night, day, magic: bronze ? (key === 'roof' ? BRONZE.magic : BRONZE.day) : MAGIC_MATS[key] };
