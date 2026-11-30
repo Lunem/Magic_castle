@@ -89,6 +89,7 @@ const curve = (pts, n = 10) => new THREE.CatmullRomCurve3(pts.map(p => new THREE
 
 // ---------- skin: olive-green scales with a bronze sheen, sand-coloured belly plates, ember cracks that glow with the heat ----------
 const heat = { value: 0 }, flick = { value: 0 };
+let neon = false;   // the Electro look (see setNeon)
 const SKIN_COLORS = { uGreen: { value: new THREE.Color(0x46552c) }, uBronze: { value: new THREE.Color(0x6e5a32) }, uBelly: { value: new THREE.Color(0xb8a06a) } };
 function skin({ metal = 0.25, rough = 0.6 } = {}) {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: metal, roughness: rough, flatShading: true });
@@ -319,8 +320,10 @@ function setStance(stand, spread) {
   const Y = lerp(LIE_Y, STAND_Y, ease(stand));
   bodyY = Y; tilt = 0.14 * ease(stand); trunk.position.copy(bodyPt(0, 0, 0)); trunk.rotation.x = tilt;
   if (Math.abs(Y - built.Y) > 0.004) { buildLegs(Y, ease(stand)); buildTail(Y); settleBelly(Y); }
-  if (Math.abs(Y - built.Y) > 0.004 || Math.abs(spread - built.w) > 0.004) { buildWings(Y, spread); built.w = spread; }
+  const rebuilt = Math.abs(Y - built.Y) > 0.004 || Math.abs(spread - built.w) > 0.004;
+  if (rebuilt) { buildWings(Y, spread); built.w = spread; }
   built.Y = Y;
+  if (rebuilt && neon) applyNeon();
 }
 setStance(0, 0);
 
@@ -761,6 +764,61 @@ function stepParticles(dt) {
 }
 
 
+// ---------- neon look (the castle's Electro mode): a dark body with glowing outlines, green lasers ----------
+// Each part gets the same shader: nearly black, with a rim of light where the surface turns away from
+// the eye (worked out from the faces, so it needs no normals). Lasers replace the flames.
+const NEON = { body: new THREE.Color(0x3dff6a), horn: new THREE.Color(0xff2fd0), eye: new THREE.Color(0xff2fd0) };   // the castle's neon green
+const neonMat = col => new THREE.ShaderMaterial({
+  uniforms: { uCol: { value: col } },
+  vertexShader: `varying vec3 vV; void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = mv.xyz; gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `uniform vec3 uCol; varying vec3 vV;
+    void main() { vec3 n = normalize(cross(dFdx(vV), dFdy(vV))); float f = 1.0 - abs(dot(n, normalize(-vV)));
+      gl_FragColor = vec4(uCol * (0.05 + 1.6 * pow(f, 2.2)), 1.0); }`,
+  side: THREE.DoubleSide,
+});
+const NEON_MATS = { body: neonMat(NEON.body), horn: neonMat(NEON.horn), eye: neonMat(NEON.eye) };
+function applyNeon() {   // (again after legs, tail or wings are rebuilt)
+  const on = neon;
+  dragon.traverse(o => {
+    if (!o.isMesh || o.parent?.parent === laserGroup) return;
+    if (on) {
+      if (o.userData.realMat === undefined) o.userData.realMat = o.material;
+      const m = o.userData.realMat;
+      o.material = m === hornMat || m === clawMat || m === toothMat ? NEON_MATS.horn
+        : m === eyeMat || m === pupilMat ? NEON_MATS.eye : NEON_MATS.body;
+    } else if (o.userData.realMat) o.material = o.userData.realMat;
+  });
+}
+function setNeon(on) {
+  if (on === neon) return;
+  neon = on; applyNeon();
+  mouthLight.color.set(on ? 0x3dff6a : 0xff6a20);
+}
+// a fan of laser beams from the mouth, in the head's frame, along the open mouth
+const laserGroup = new THREE.Group(); head.add(laserGroup); laserGroup.visible = false;
+const LASER = new THREE.MeshBasicMaterial({ color: 0x5dff7a, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
+const LASER_HALO = new THREE.MeshBasicMaterial({ color: 0x1a8a30, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.5, depthWrite: false });
+const beamGeo = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true); beamGeo.rotateX(Math.PI / 2); beamGeo.translate(0, 0, 0.5);   // along +z, from 0 to 1
+const beams = [];
+for (let k = 0; k < 5; k++) {
+  const b = new THREE.Group();
+  const core = new THREE.Mesh(beamGeo, LASER); core.scale.set(0.04, 0.04, 1); b.add(core);
+  const halo = new THREE.Mesh(beamGeo, LASER_HALO); halo.scale.set(0.14, 0.14, 1); b.add(halo);
+  b.position.set(0, -0.32, 1.3); b.scale.z = 70;
+  laserGroup.add(b); beams.push(b);
+}
+function stepLasers(on, t) {
+  laserGroup.visible = on;
+  if (!on) return;
+  const a = pose.jaw * 0.5;
+  beams.forEach((b, k) => {   // a fan that sweeps and flickers
+    const spread = (k - 2) * 0.09 + Math.sin(t * 6 + k * 1.7) * 0.05;
+    b.rotation.set(a + 0.04 - fireTilt + Math.sin(t * 9 + k) * 0.03, spread, 0);
+    b.children[0].material.opacity = 1;
+    b.visible = Math.sin(t * 40 + k * 2.3) > -0.85;   // a little stutter
+  });
+}
+
 // ---------- the show ----------
 // asleep -> wake (eyes open, the head comes up) -> fire (rears back, then a long blast, wings wide)
 // -> awake, swaying -> back to sleep. stand: up on its four legs or lying down, while awake.
@@ -798,7 +856,7 @@ function step(dt) {
     targetHeat = st < 1.3 ? ease(st / 1.3) : st < 4.6 ? 1 : 1 - ease((st - 4.6) / 1.2);
     if (st > 1.3 && st < 1.4 && to !== POSES.blast) goTo('blast', 0.45, now);
     if (st > 1.55 && st < 4.4) {
-      emitFire(Math.round(dt * 420));
+      if (!neon) emitFire(Math.round(dt * 420));
       pose.dir.x += Math.sin((st - 1.55) * 1.6) * 0.22;   // sweeps the flame from side to side
     }
     if (st > 4.4 && to === POSES.blast) { goTo('awake', 1.6, now); head.updateMatrix(); emitSmoke(14, new THREE.Vector3(0, 0, 3.6).applyMatrix4(head.matrix), 1.0); }
@@ -829,6 +887,7 @@ function step(dt) {
   mouthMat.emissive.setRGB(1, 0.35, 0.06); if (heat.value < 0.01) { mouthMat.emissive.setRGB(0.35, 0.08, 0.08); mouthMat.emissiveIntensity = 0.25; }   // a little flesh tone even in shadow   // a warm glow inside, not a bright line
   throat.visible = palate.visible = pose.jaw > 0.04;
   const blasting = state === 'firing' && st > 1.55 && st < 4.4;
+  stepLasers(neon && blasting, now);
   mouthLight.intensity = (heat.value * 25 + (blasting ? 110 + flick.value * 50 : 0)) * s * s;
   mouthLight.distance = 18 * s;
 
@@ -858,6 +917,7 @@ const api = {
   // upward tilt of the jet, and how far the wings may open (0 folded .. 1 wide)
   setFire({ gain = 1, reach = 1, tilt = 0 } = {}) { fireGain = gain; fireReach = reach; fireTilt = tilt; },
   setWingLimit(k) { wingMax = k; },
+  setNeon,   // true: the Electro look (glowing outlines, green lasers instead of flames)
   setFireBody(k) { fireBody = k; },          // 0: glow only (dark scenes) .. 1: a solid flame (daylight)
   setLook(x) { lookSide = lookTarget = x; },  // turns head and neck to its right (+) or left (-) while awake
   lookTo(x, seconds = 2) { lookTarget = x; lookRate = 3 / seconds; },   // the same, slowly

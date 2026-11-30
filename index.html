@@ -858,12 +858,15 @@ function litRecesses(mesh) {
 // The base walls (ramparts, lower body, terraces): rough ashlar in a mix of bluish, slate, beige and rosy
 // stones with pale mortar, laid in slightly irregular courses. Worked out in the model (z up), on each
 // face across it and up z (on level faces, a grid in plan).
+const ASHLAR_TINT = { value: new THREE.Color(1, 1, 1) };   // deep blue by night in Normal (see applyTheme)
 function ashlar(mat) {
   mat.onBeforeCompile = sh => {
+    sh.uniforms.uAshTint = ASHLAR_TINT;
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vAP;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAP = position;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
         varying vec3 vAP;
+        uniform vec3 uAshTint;
         float aH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         {
@@ -879,7 +882,8 @@ function ashlar(mat) {
           vec3 blue = vec3(0.52, 0.60, 0.80), slate = vec3(0.40, 0.46, 0.62), beige = vec3(0.70, 0.64, 0.55), rose = vec3(0.68, 0.55, 0.60);
           vec3 c = mix(mix(blue, slate, smoothstep(0.25, 0.75, n)), mix(beige, rose, smoothstep(0.3, 0.7, n)), smoothstep(0.45, 0.7, n2));
           c *= 0.86 + 0.26 * n;
-          if (fn.z < 0.6) diffuseColor.rgb = c;   // walls only, the floors keep their own look (the joints are in the model's own stonework)
+          if (fn.z < 0.6) diffuseColor.rgb = c;
+          diffuseColor.rgb *= uAshTint;   // walls only, the floors keep their own look (the joints are in the model's own stonework)
         }`);
   };
   mat.customProgramCacheKey = () => 'ashlar';
@@ -946,7 +950,7 @@ const THEMES = {
   // Normal by night: lit like Magic (coloured floodlights, its materials), without the fireworks or the
   // roof LEDs, and with blue lights low down so the castle turns bluer towards its foot
   night: { sky: SKY_MAGIC, fog: 0x07051c, fogDensity: 0.00025, exposure: 1.0, mats: 'magic',
-    hemi: [0x5a48d0, 0x120826, 0.5], key: [0x8f9cff, 0.4, -700, 1100, 500], rim: [0xc070ff, 0.6],
+    hemi: [0x4048c8, 0x0a0a30, 0.4], key: [0x8f9cff, 0.4, -700, 1100, 500], rim: [0xc070ff, 0.6],
     ground: 0x0a0820, bloom: [0.8, 0.55], stars: true, moon: true, uplights: true, baseBlue: true,
     title: 'Castle by Night', fade: '#05050f' },
   day:   { sky: SKY_DAY, fog: 0xcfe2f6, fogDensity: 0.00013, exposure: 1.0,
@@ -1819,7 +1823,8 @@ function applyTheme(m) {
   if (T.beams && parts.length && !tipMesh) findSpireTip();
   tipLight.intensity = T.beams ? setBeamLook(T.beams).lightI : 0;
   for (const u of UPLIGHTS) u.light.intensity = T.uplights ? u.intensity * (T.uplightScale ?? 1) : 0;
-  for (const b of BASE_BLUES) b.light.intensity = T.baseBlue ? 7 : 0;
+  for (const b of BASE_BLUES) b.light.intensity = T.baseBlue ? 6 : 0;
+  ASHLAR_TINT.value.setRGB(...(T.baseBlue ? [0.42, 0.5, 0.95] : [1, 1, 1]));   // the base walls a deep blue, not a brighter one
   for (const u of UPLIGHTS) u.light.target.position.y = castleHeight * (T.baseBlue ? 0.8 : 0.55);   // with the blue below, the colours light the upper castle
   fireworks.visible = !!T.fireworks;
   if (T.leds && parts.length && !roofLedsBuilt) buildRoofLeds();
@@ -2138,7 +2143,7 @@ const UPLIGHTS = [
 });
 // Blue floods low down, aimed at the foot of the walls (Normal by night)
 const BASE_BLUES = [-30, 30, 150, -150].map(angle => {
-  const light = new THREE.SpotLight(0x2a40ff, 0, 0, 0.7, 0.8, 0);
+  const light = new THREE.SpotLight(0x1024ff, 0, 0, 0.7, 0.8, 0);   // a deep blue: it tints the foot, without brightening it
   scene.add(light, light.target);
   return { angle, light };
 });
@@ -2425,7 +2430,7 @@ const STAINED_GLASS = [
   { path: 'BATIMENTS/Batiment E et tourelle N/Corps batiment E', name: 'Vitrail', svg: 'textures/vitrail-batiment-e.svg', u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 },
   { path: 'BATIMENTS/Batiment D et Tour O/Corps batiment D', name: 'Vitrail-2', svg: 'textures/vitrail-batiment-d-2.svg', u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 },
   { path: 'BATIMENTS/Batiment D et Tour O/Corps batiment D', name: 'Vitrail-1', svg: 'textures/vitrail-batiment-d-1.svg', u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 },
-  { path: 'BATIMENTS/Rotonde/Batiment/Corps batiment', name: 'Petit vitrail', svg: 'textures/vitrail-petit.svg', u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 },
+  { path: 'BATIMENTS/Rotonde/Batiment/Corps batiment', name: 'Petit vitrail', svg: 'textures/vitrail-petit.svg', u: 'h', v: 'z', glow: 0.8, dayGlow: 0, dayTint: 0x5a6476 },
   { path: 'BATIMENTS/Rotonde/Batiment annexe H', name: 'Grand vitrail', svg: 'textures/vitrail-grand.svg', u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 },
   // the remaining windows: a repeating lattice of blue and rose-red diamonds. tile = widest repeat, in model units
   ...[['BASE/Tour A33', 'Vitrail'],
@@ -2436,7 +2441,7 @@ const STAINED_GLASS = [
       ['BATIMENTS/Rotonde/Grande tourelle/Partie haute', 'Vitraux tourelle'],
       ['BATIMENTS/Tour F/Corps batiment', 'Vitrail global'],
      ].map(([path, name]) => ({ path, name, svg: 'textures/vitrail-losanges.svg', u: 'tile', tile: 1.6, glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 })),
-  ...[1, 2, 3, 4].map(k => ({ path: 'BATIMENTS/Rotonde/Batiment/Corps batiment', name: `Vitrail-${k}`, svg: `textures/vitrail-rotonde-${k}.svg`, u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476, tracery: true })),   // by day, seen from outside: dark glass reflecting the sky
+  ...[1, 2, 3, 4].map(k => ({ path: 'BATIMENTS/Rotonde/Batiment/Corps batiment', name: `Vitrail-${k}`, svg: `textures/vitrail-rotonde-${k}.svg`, u: 'h', v: 'z', glow: 0.8, dayGlow: 0, dayTint: 0x5a6476, tracery: true })),   // by day, seen from outside: dark glass reflecting the sky
 ];
 const GLASS_TEX_W = 600, GLASS_TEX_H = 1000;
 
@@ -4020,6 +4025,7 @@ function dragonLook(D) {   // a solid flame by day, the glow alone by night; smo
   D.setFire(isNight ? { gain: 1.6, reach: 1.8, tilt: 0.2 } : { gain: 2.2, reach: 1.8, tilt: 0.2 });
   D.setFireBody(isNight ? 0.35 : 1);
   D.setCloudTint(THEMES[mode].snow ? 0xd4d6e8 : isNight ? 0x8a8a9e : 0xa8a6a2);   // pale over the snow, moonlit grey at night
+  D.setNeon(!!THEMES[mode].tales);   // Electro: a neon dragon breathing green lasers
 }
 // On / off like the fountains. On: it appears, then goes round and round its moods: looks about,
 // breathes fire towards the bridge, then towards the waterfall, lies down and sleeps a while, wakes.
