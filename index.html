@@ -261,6 +261,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 
 const MODEL_URL = 'models/castle.bin.gz';
 
@@ -288,7 +289,7 @@ addEventListener('unhandledrejection', ev => showError(ev.reason));
 
 // ---------- Renderer, scene, camera ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));   // 1.5x is plenty with multisampling; 2x costs ~80% more pixels
+renderer.setPixelRatio(Math.min(devicePixelRatio, Math.min(innerWidth, innerHeight) < 600 ? 2 : 1.5));   // 1.5x is plenty with multisampling on a big screen; phones get 2x, their screens are small
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
@@ -942,9 +943,12 @@ function dayKey(p) {
 const SKY_VOID = skyTexture(['#000003', '#02020a', '#050414', '#08061a']);
 const SKY_MAGIC = skyTexture(['#000002', '#02020e', '#070520', '#120c3a']);
 const THEMES = {
-  night: { sky: SKY_NIGHT, fog: 0x0b0a22, fogDensity: 0.00045, exposure: 1.05,
-    hemi: [0x7d86ff, 0x1a0f2e, 0.9], key: [0xc6d4ff, 2.4, -700, 1100, 500], rim: [0x9a6bff, 1.1],
-    ground: 0x0d0c22, bloom: [0.55, 0.82], stars: true, moon: true, title: 'Castle by Night', fade: '#05050f' },
+  // Normal by night: lit like Magic (coloured floodlights, its materials), without the fireworks or the
+  // roof LEDs, and with blue lights low down so the castle turns bluer towards its foot
+  night: { sky: SKY_MAGIC, fog: 0x07051c, fogDensity: 0.00025, exposure: 1.0, mats: 'magic',
+    hemi: [0x5a48d0, 0x120826, 0.5], key: [0x8f9cff, 0.4, -700, 1100, 500], rim: [0xc070ff, 0.6],
+    ground: 0x0a0820, bloom: [0.8, 0.55], stars: true, moon: true, uplights: true, baseBlue: true,
+    title: 'Castle by Night', fade: '#05050f' },
   day:   { sky: SKY_DAY, fog: 0xcfe2f6, fogDensity: 0.00013, exposure: 1.0,
     hemi: [0xd8e8ff, 0x6d7b58, 1.1], key: [0xfff0d8, 2.7, -1150, 1350, 800], rim: [0xbcd4ff, 0.5],   // sun in front, on the drawbridge side, a little to the right for relief
     ground: 0x6c9a4c, bloom: [0.12, 0.95], stars: false, clouds: true, title: 'Castle by Day', fade: '#eef3fb' },
@@ -1743,6 +1747,8 @@ composer.addPass(new ShaderPass({
 }));
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
+// Edge smoothing on the final image: catches the stair-steps multisampling misses (thin lines, shader edges)
+composer.addPass(new SMAAPass(innerWidth * renderer.getPixelRatio(), innerHeight * renderer.getPixelRatio()));
 
 // ---------- Mode switch ----------
 const matOf = (ud, m) => ud[THEMES[m].mats ?? m];   // a theme can reuse another's materials
@@ -1813,6 +1819,8 @@ function applyTheme(m) {
   if (T.beams && parts.length && !tipMesh) findSpireTip();
   tipLight.intensity = T.beams ? setBeamLook(T.beams).lightI : 0;
   for (const u of UPLIGHTS) u.light.intensity = T.uplights ? u.intensity * (T.uplightScale ?? 1) : 0;
+  for (const b of BASE_BLUES) b.light.intensity = T.baseBlue ? 7 : 0;
+  for (const u of UPLIGHTS) u.light.target.position.y = castleHeight * (T.baseBlue ? 0.8 : 0.55);   // with the blue below, the colours light the upper castle
   fireworks.visible = !!T.fireworks;
   if (T.leds && parts.length && !roofLedsBuilt) buildRoofLeds();
   for (const p of parts) {
@@ -2128,6 +2136,12 @@ const UPLIGHTS = [
   scene.add(light, light.target);
   return { ...u, light };
 });
+// Blue floods low down, aimed at the foot of the walls (Normal by night)
+const BASE_BLUES = [-30, 30, 150, -150].map(angle => {
+  const light = new THREE.SpotLight(0x2a40ff, 0, 0, 0.7, 0.8, 0);
+  scene.add(light, light.target);
+  return { angle, light };
+});
 const fireworkFlash = new THREE.PointLight(0xffffff, 0, 0, 0);
 scene.add(fireworkFlash);
 
@@ -2135,7 +2149,12 @@ function placeUplights(front, h) {
   for (const u of UPLIGHTS) {
     const dir = front.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(u.angle));
     u.light.position.copy(dir).multiplyScalar(h * 0.95).setY(h * 0.04);
-    u.light.target.position.set(0, h * 0.55, 0);
+    u.light.target.position.set(0, h * (THEMES[mode].baseBlue ? 0.8 : 0.55), 0);
+  }
+  for (const b of BASE_BLUES) {
+    const dir = front.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(b.angle));
+    b.light.position.copy(dir).multiplyScalar(h * 0.8).setY(-h * 0.05);
+    b.light.target.position.set(0, h * 0.06, 0);   // the base: bright blue there, fading higher up
   }
 }
 
@@ -2397,9 +2416,9 @@ async function loadCastle() {
 // u / v say which model axis runs left-to-right and bottom-to-top across the
 // image, seen from the front ('-y' = the model's y axis, reversed).
 const STAINED_GLASS = [
-  { path: 'BATIMENTS/Tour G/Corps batiment', name: 'Vitrail', svg: 'textures/vitrail-tour-g.svg', u: '-y', v: 'z' },
-  { path: 'DONJON/Corps partie superieure', name: 'Vitrail gauche', svg: 'textures/vitrail-donjon.svg', u: '-y', v: 'z' },  // front
-  { path: 'DONJON/Corps partie superieure', name: 'Vitrail droit', svg: 'textures/vitrail-donjon.svg', u: 'y', v: 'z' },    // back
+  { path: 'BATIMENTS/Tour G/Corps batiment', name: 'Vitrail', svg: 'textures/vitrail-tour-g.svg', u: '-y', v: 'z', glow: 0.95 },   // softer by night, or the pattern burns out
+  { path: 'DONJON/Corps partie superieure', name: 'Vitrail gauche', svg: 'textures/vitrail-donjon.svg', u: '-y', v: 'z', glow: 0.95 },  // front
+  { path: 'DONJON/Corps partie superieure', name: 'Vitrail droit', svg: 'textures/vitrail-donjon.svg', u: 'y', v: 'z', glow: 0.95 },    // back
   // the four gothic windows of the rotunda gallery, at the back (tools/make_gothic_vitrail.py); 'h': fitted to each window's own plane
   // the tall window of the rotunda's annexe: colour zones after the real one; dark glass by day like the others
   { path: 'BATIMENTS/Batiment E et tourelle N/Corps batiment E', name: 'Vitrail (1)', svg: 'textures/vitrail-batiment-e.svg', u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 },
