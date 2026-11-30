@@ -3756,8 +3756,9 @@ async function loadDragon() {
   D.setViewHeight(innerHeight);
   D.setWingLimit(0);                     // no room to spread them in the grotto
   D.setLook(0.9);                        // head turned towards the bridge: the jet is seen side on
-  D.setHidden(true);
   scene.add(D.root);
+  renderer.compile(scene, camera);   // build its shaders now, not on the first frame it shows
+  D.setHidden(true);
   return (caveDragon = D);
 }
 function dragonLook(D) {   // a solid flame by day, the glow alone by night; smoke lit to match the scene
@@ -3805,6 +3806,12 @@ async function dragonAppear() {
   dragonRunning = false;
   if (dragonOn) dragonAppear();   // switched on again meanwhile
 }
+// get the dragon ready in the background once the castle is in, so the first click does not stall
+(async () => {
+  while (parts.length < 600 || document.getElementById('explode').disabled) await wait(500);
+  await wait(1500);
+  (window.requestIdleCallback || (f => setTimeout(f, 0)))(() => loadDragon());
+})();
 dragonBtn.addEventListener('click', () => {
   dragonOn = !dragonOn;
   dragonBtn.classList.toggle('primary', dragonOn);

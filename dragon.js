@@ -353,6 +353,7 @@ for (let i = 0; i < Math.ceil((NR - 1) / 3); i++) {   // one every third ring of
 
 // head: a long tapering wedge, built along +z (snout forward), hinged jaw underneath
 const head = new THREE.Group(); dragon.add(head);
+head.scale.setScalar(1.15);   // a little larger than the neck alone would suggest
 const skull = loft([
   [-0.95, 0.5, 0.5, 0.45, 0.12],   // the back of the skull, rounded
   [-0.4, 0.74, 0.64, 0.78, 0.0],   // the jaw muscles: broad and deep behind the corner of the mouth
@@ -389,11 +390,11 @@ const eyes = [-1, 1].map(s => {   // almond eyes set in the side of the skull, a
   const c = skullHit(s, 0.44, 1.1);
   const X = c.n.clone().normalize(), Z = new THREE.Vector3(0, 0, 1).addScaledVector(X, -X.z).normalize(), Y = new THREE.Vector3().crossVectors(Z, X);
   const e = new THREE.Group(); e.matrix.makeBasis(X, Y, Z).setPosition(c.p.clone().addScaledVector(X, -0.015));
-  e.matrix.decompose(e.position, e.quaternion, e.scale); e.rotateX(s * 0.12);   // the back corner a little higher
+  e.matrix.decompose(e.position, e.quaternion, e.scale); e.rotateX(s * 0.3);   // slanted, the back corner higher
   head.add(e); e.updateMatrix();
   const iris = new THREE.Mesh(ALMOND, eyeMat); iris.scale.set(0.035, 0.2, 0.32); e.add(iris);   // a flat lens, nearly flush
   const slit = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 8), pupilMat);
-  slit.position.set(0.034, 0, 0.01); slit.scale.set(0.008, 0.17, 0.014); e.add(slit);
+  slit.position.set(0.042, 0, 0.01); slit.scale.set(0.012, 0.18, 0.026); e.add(slit);   // a little proud of the iris, wide enough to survive the glow
   const inv = e.matrix.clone().invert();
   for (const up of [1, -1]) {   // eyelids: each point of the almond's edge laid on the skin, a little proud of it
     const pts = [];
@@ -463,14 +464,14 @@ function trough(sections, n = 10, wall = 0.07) {
   return { outer: mk(outer, idxO), inner: mk(inner, idxI), lips: mk(lips, idxL) };
 }
 const JAW = trough([
-  [-0.75, 0.3, 0.12, 0.1],     // the angle of the jaw
-  [-0.45, 0.5, 0.46, 0.04],
-  [-0.2, 0.52, 0.42, 0.05],
-  [0.6, 0.5, 0.34, 0.05],
-  [1.6, 0.42, 0.27, 0.05],
-  [2.6, 0.34, 0.21, 0.05],
-  [3.45, 0.24, 0.15, 0.05],
-  [3.72, 0.12, 0.08, 0.05],
+  [-0.75, 0.32, 0.2, 0.1],     // the angle of the jaw
+  [-0.45, 0.54, 0.68, 0.04],   // deep and heavy at the back
+  [-0.2, 0.56, 0.64, 0.05],
+  [0.6, 0.53, 0.54, 0.05],
+  [1.6, 0.45, 0.43, 0.05],
+  [2.6, 0.36, 0.33, 0.05],
+  [3.45, 0.26, 0.23, 0.05],
+  [3.72, 0.14, 0.12, 0.05],
   [3.8, 0.01, 0.01, 0.05],     // the chin, closed to a point
 ]);
 const jawSkin = skin(); jawSkin.side = THREE.DoubleSide;
@@ -481,6 +482,44 @@ const throat = new THREE.Mesh(JAW.inner, mouthMat); jaw.add(throat);   // the in
 const PALATE = trough([[-0.2, 0.46, 0.14, 0], [0.9, 0.5, 0.16, 0], [2.0, 0.4, 0.12, 0], [3.0, 0.3, 0.09, 0], [3.8, 0.18, 0.05, 0], [4.05, 0.02, 0.01, 0]], 10);
 PALATE.inner.scale(1, -1, 1); PALATE.inner.translate(0, -0.2, 0.35); PALATE.inner.computeVertexNormals();
 const palate = new THREE.Mesh(PALATE.inner, mouthMat); head.add(palate);
+// the corners of the mouth: a web of skin on each side, from the upper lip to the lower jaw, that
+// stretches as the mouth opens and folds in as it closes. Rebuilt every frame (updateCheeks).
+const CHEEK = [[0.15, 0.6], [0.55, 0.6], [0.95, 0.57], [1.3, 0.53], [1.6, 0.49], [1.85, 0.46]];   // [z, half width] along the lip
+const cheekGeo = new THREE.BufferGeometry(), CR = 4, CN = CHEEK.length;   // rows from the upper lip down to the lower one
+cheekGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(2 * CR * CN * 3), 3));
+{
+  const idx = [];
+  for (let side = 0; side < 2; side++)
+    for (let r = 0; r < CR - 1; r++)
+      for (let k = 0; k < CN - 1; k++) {
+        const a = side * CR * CN + r * CN + k, b = a + 1, c = a + CN, d = c + 1;
+        idx.push(a, c, b, b, c, d);
+      }
+  cheekGeo.setIndex(idx);
+}
+const cheeks = new THREE.Mesh(cheekGeo, jawSkin); head.add(cheeks);
+const _lo = new THREE.Vector3();
+function updateCheeks() {
+  const P = cheekGeo.attributes.position, a = jaw.rotation.x, ca = Math.cos(a), sa = Math.sin(a);
+  for (let side = 0; side < 2; side++) {
+    const sd = side ? 1 : -1;
+    for (let k = 0; k < CN; k++) {
+      const [z, w] = CHEEK[k], f = k / (CN - 1);
+      // the web reaches less far forward the wider the mouth: its free edge curves back
+      const reach = 1 - f * Math.min(1, a * 1.6) * 0.75;
+      const ux = sd * w, uy = -0.2, uz = lerp(CHEEK[0][0], z, reach);
+      const lz = uz - 0.35, ly = 0.04;   // the same point on the lower lip, in the jaw's frame, then turned with it
+      _lo.set(sd * w * 0.98, jaw.position.y + ly * ca - lz * sa, jaw.position.z + ly * sa + lz * ca);
+      for (let r = 0; r < CR; r++) {
+        const t = r / (CR - 1), sag = Math.sin(t * Math.PI);   // pulled in at the middle, like a fold of skin
+        const i = side * CR * CN + r * CN + k;
+        P.setXYZ(i, lerp(ux, _lo.x, t) * (1 - 0.14 * sag), lerp(uy, _lo.y, t), lerp(uz, _lo.z, t) - 0.06 * sag * a);
+      }
+    }
+  }
+  P.needsUpdate = true; cheekGeo.computeVertexNormals(); cheekGeo.computeBoundingSphere();
+}
+skinAttrs(cheekGeo, () => 1); updateCheeks();
 // a forked reptile tongue lying in the hollow
 const tongueMat = new THREE.MeshStandardMaterial({ color: 0x6e2232, roughness: 0.45, flatShading: true });
 {
@@ -782,9 +821,10 @@ function step(dt) {
   // eyes, jaw, throat, firelight (a light's reach does not scale with its parent: scale it here)
   const s = dragon.getWorldScale(tmpS).x;
   fireMat.uniforms.uWorld.value = s;
-  for (const e of eyes) e.scale.y = lerp(0.12, 1, pose.eye);
-  eyeMat.emissiveIntensity = lerp(0.05, 1.1, pose.eye) + heat.value * 0.5;   // amber eyes that glow
+  for (const e of eyes) e.scale.y = lerp(0.1, 0.55, pose.eye);   // never wide open: narrowed, menacing
+  eyeMat.emissiveIntensity = lerp(0.05, 0.75, pose.eye) + heat.value * 0.35;   // amber eyes that glow
   jaw.rotation.x = pose.jaw;
+  updateCheeks();
   mouthMat.emissiveIntensity = heat.value * (0.45 + flick.value * 0.25);
   mouthMat.emissive.setRGB(1, 0.35, 0.06); if (heat.value < 0.01) { mouthMat.emissive.setRGB(0.35, 0.08, 0.08); mouthMat.emissiveIntensity = 0.25; }   // a little flesh tone even in shadow   // a warm glow inside, not a bright line
   throat.visible = palate.visible = pose.jaw > 0.04;
