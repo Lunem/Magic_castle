@@ -156,7 +156,7 @@ const clawMat = new THREE.MeshStandardMaterial({ color: 0x1c1712, roughness: 0.3
 const wingMat = new THREE.MeshStandardMaterial({ color: 0x3a2618, roughness: 0.8, metalness: 0.1, flatShading: true, side: THREE.DoubleSide });
 const mouthMat = new THREE.MeshStandardMaterial({ color: 0x8a3236, emissive: 0xff5a10, emissiveIntensity: 0, roughness: 0.6, side: THREE.DoubleSide });   // the inside of the mouth: dark pink-red flesh
 const eyeMat = new THREE.MeshStandardMaterial({ color: 0x4a2a08, emissive: 0xff7a20, emissiveIntensity: 0.05, roughness: 0.15, metalness: 0.1 });   // dark amber iris
-const pupilMat = new THREE.MeshStandardMaterial({ color: 0x100402, emissive: 0xff3c0c, emissiveIntensity: 0, roughness: 0.3 });   // the slit, lit from behind
+const pupilMat = new THREE.MeshStandardMaterial({ color: 0x050403, roughness: 0.2 });   // the slit: black, thin
 for (const m of [skinMat, bellyMat]) m.userData.solid = true;
 
 
@@ -221,9 +221,11 @@ const legGroup = new THREE.Group(); dragon.add(legGroup);
 const LEGS = [];
 for (const side of [-1, 1]) {
   LEGS.push({ side, root: [1.55, -0.4, -1.3], lens: [2.2, 2.1], r: [[0.82, 0.5], [0.5, 0.32], [0.32, 0.2]], bend: [0, -0.25, -1],
-    lie: { toe: [2.3, 2.6], up: [0, 0.38, -0.95] }, stand: { toe: [2.1, 0.4], up: [0, 0.95, -0.45] } });
+    // lying: forearms stretched out flat, crossed like a cat's, the right paw over the left
+    lie: side > 0 ? { toe: [-0.35, 3.3], up: [0, 0.1, -1.25], lift: 0.42 } : { toe: [0.75, 3.6], up: [0, 0.1, -1.25] },
+    stand: { toe: [2.1, 0.4], up: [0, 0.95, -0.45] } });
   LEGS.push({ side, root: [1.4, -0.25, -7.3], lens: [2.9, 2.8], r: [[1.08, 0.6], [0.56, 0.34], [0.34, 0.22]], bend: [0, 0, 1],
-    lie: { toe: [2.6, -4.2], up: [0, 0.45, -1.6] }, stand: { toe: [2.05, -6.6], up: [0, 1.55, -0.9] } });
+    lie: { toe: [1.75, -3.6], up: [0, 0.3, -1.7] }, stand: { toe: [2.05, -6.6], up: [0, 1.55, -0.9] } });   // lying: tucked in along the flank
   // the muscles where the legs meet the trunk
   const sh = new THREE.Mesh(PLATE_GEO, skinMat); sh.position.set(side * 1.35, 0.15, -1.5); sh.scale.set(0.85, 1.05, 1.0);   // high on the flank, clear of the ground trunk.add(sh);
   const th = new THREE.Mesh(PLATE_GEO, skinMat); th.position.set(side * 1.15, 0.15, -7.2); th.scale.set(0.95, 1.3, 1.5); trunk.add(th);
@@ -241,7 +243,7 @@ function buildLegs(Y, s) {
   const add = (geo, mat = skinMat) => legGroup.add(new THREE.Mesh(geo, mat));
   for (const L of LEGS) {
     const sx = L.side, toeXZ = [lerp(L.lie.toe[0], L.stand.toe[0], s), lerp(L.lie.toe[1], L.stand.toe[1], s)];
-    const toe = new THREE.Vector3(sx * toeXZ[0], 0.2, toeXZ[1]);
+    const toe = new THREE.Vector3(sx * toeXZ[0], 0.2 + (L.lie.lift || 0) * (1 - s), toeXZ[1]);
     const up = new THREE.Vector3().fromArray(L.lie.up).lerp(new THREE.Vector3().fromArray(L.stand.up), s);
     const wrist = toe.clone().add(up);
     const root = bodyPt(sx * L.root[0], L.root[1], L.root[2]);
@@ -391,7 +393,7 @@ const eyes = [-1, 1].map(s => {   // almond eyes set in the side of the skull, a
   head.add(e); e.updateMatrix();
   const iris = new THREE.Mesh(ALMOND, eyeMat); iris.scale.set(0.035, 0.2, 0.32); e.add(iris);   // a flat lens, nearly flush
   const slit = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 8), pupilMat);
-  slit.position.set(0.034, 0, 0.01); slit.scale.set(0.008, 0.16, 0.035); e.add(slit);
+  slit.position.set(0.034, 0, 0.01); slit.scale.set(0.008, 0.17, 0.014); e.add(slit);
   const inv = e.matrix.clone().invert();
   for (const up of [1, -1]) {   // eyelids: each point of the almond's edge laid on the skin, a little proud of it
     const pts = [];
@@ -781,8 +783,7 @@ function step(dt) {
   const s = dragon.getWorldScale(tmpS).x;
   fireMat.uniforms.uWorld.value = s;
   for (const e of eyes) e.scale.y = lerp(0.12, 1, pose.eye);
-  eyeMat.emissiveIntensity = lerp(0.02, 0.18, pose.eye) + heat.value * 0.15;
-  pupilMat.emissiveIntensity = lerp(0, 2.2, pose.eye) + heat.value * 1.5;
+  eyeMat.emissiveIntensity = lerp(0.05, 1.1, pose.eye) + heat.value * 0.5;   // amber eyes that glow
   jaw.rotation.x = pose.jaw;
   mouthMat.emissiveIntensity = heat.value * (0.45 + flick.value * 0.25);
   mouthMat.emissive.setRGB(1, 0.35, 0.06); if (heat.value < 0.01) { mouthMat.emissive.setRGB(0.35, 0.08, 0.08); mouthMat.emissiveIntensity = 0.25; }   // a little flesh tone even in shadow   // a warm glow inside, not a bright line
