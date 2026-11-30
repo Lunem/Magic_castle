@@ -416,6 +416,7 @@ const DAY_MATS = {
   tree:    std(0x4a2e22, 0.9),
   glass:   std(0x2c4e88, 0.15, 0.3),     // stained glass
   brick:   std(0xc4867b, 0.85),
+  greystone: std(0xc8c5c0, 0.92),       // light grey stones set in a facade (Tour L)
   iron:    std(0x2c2c33, 0.4, 0.8),
   grass:   std(0x4f9a36, 1),
   hedge:   std(0x2f7029, 0.95),          // topiary trees: dark clipped foliage
@@ -713,21 +714,21 @@ const LEADED_NIGHT = leaded(new THREE.MeshStandardMaterial({ roughness: 0.2, met
 // Roof slates: rows of scalloped slates, staggered, each one from a range of blues (a camaïeu, like
 // the real turrets), laid round the roof's own axis so they wrap round cones without seams.
 // 'diamond': the slates make nested diamonds in deep blue and teal (building E's hipped roof), laid
-// on each face instead. Worked out in the model (z up), so no UVs are needed. One material per roof,
-// for its axis (all share the same shader).
-function tiledRoof(mat, kind, round, axis = new THREE.Vector2(), goldZ = 1e9, ridges = 0) {
+// on each face instead. Worked out in the model (z up), so no UVs are needed. Each roof's own axis,
+// gilded crown height and gilded hips come from its geometry (attribute aRoof), not from uniforms:
+// the roofs share one shader program, and three.js only hands custom uniforms to the first of them.
+function tiledRoof(mat, kind, round) {
   mat.onBeforeCompile = sh => {
-    sh.uniforms.uAxis = { value: axis };
-    sh.uniforms.uGoldZ = { value: goldZ };
-    sh.uniforms.uRidges = { value: ridges };
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vRP;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRP = position;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRP;\nattribute vec4 aRoof;\nvarying vec4 vRoof;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRP = position; vRoof = aRoof;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vRP;
-        uniform vec2 uAxis;
-        uniform float uGoldZ, uRidges;
+        varying vec4 vRoof;   // axis x, y; gilded above this height; number of gilded hips
+        #define uAxis vRoof.xy
+        #define uGoldZ vRoof.z
+        #define uRidges vRoof.w
         bool gilt;
         float rHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
         float rNoise(vec3 p) {   // smooth value noise
@@ -805,9 +806,54 @@ function roofTiles(p, key, geo, night) {
   const top8 = [...bins].sort((x, y) => y - x).slice(0, 8).reduce((x, y) => x + y, 0);
   const round = top8 < 0.7 * total;
   const bb = geo.boundingBox, axis = new THREE.Vector2((bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2);
-  const oct = p.name === 'Toiture octogonale';   // the octagonal turret's roof carries its gilded crown, and gilded hips
-  return tiledRoof((night ? MATS : DAY_MATS).roof.clone(), kind, round, axis, oct ? 415 : 1e9, oct ? 8 : 0);
+  const oct = false;   // (gilded crown and hips: none at present, the octagonal turret is all gold)
+  if (!geo.attributes.aRoof) {
+    const n = geo.attributes.position.count, A = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) A.set([axis.x, axis.y, oct ? 415 : 1e9, oct ? 8 : 0], i * 4);
+    geo.setAttribute('aRoof', new THREE.BufferAttribute(A, 4));
+  }
+  return tiledRoof((night ? MATS : DAY_MATS).roof.clone(), kind, round);
 }
+// Tour L: the recesses in its lower wall are windows, lit warm yellow by night. Found from the shape:
+// a point well behind the tower's outer face at that height and bearing is inside a recess.
+function litRecesses(mesh) {
+  const g = mesh.geometry, P = g.attributes.position, n = P.count, bb = g.boundingBox;
+  const cx = (bb.min.x + bb.max.x) / 2, cy = (bb.min.y + bb.max.y) / 2, AB = 48, ZB = 3;
+  const bin = i => {
+    const a = Math.atan2(P.getY(i) - cy, P.getX(i) - cx), z = P.getZ(i);
+    return [((Math.floor((a / (2 * Math.PI) + 0.5) * AB) % AB) + AB) % AB, Math.floor((z - bb.min.z) / ZB)];
+  };
+  const outer = new Map(), r = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    r[i] = Math.hypot(P.getX(i) - cx, P.getY(i) - cy);
+    const [a, z] = bin(i), key = a + ',' + z;
+    outer.set(key, Math.max(outer.get(key) ?? 0, r[i]));
+  }
+  const glow = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const [a, z] = bin(i);
+    let o = 0;
+    for (let da = -1; da <= 1; da++) for (let dz = -1; dz <= 1; dz++) o = Math.max(o, outer.get(((a + da + AB) % AB) + ',' + (z + dz)) ?? 0);
+    glow[i] = r[i] < o - 1.4 ? 1 : 0;
+  }
+  g.setAttribute('aGlow', new THREE.BufferAttribute(glow, 1));
+  const lit = (base, k) => {
+    const m = base.clone();
+    m.onBeforeCompile = sh => {
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vGlow;')
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+          totalEmissiveRadiance += vec3(1.0, 0.74, 0.32) * ${k.toFixed(2)} * smoothstep(0.6, 1.0, vGlow);`);
+    };
+    m.customProgramCacheKey = () => 'recessGlow' + k;
+    return m;
+  };
+  const ud = mesh.userData;
+  ud.night = lit(ud.night, 1.6); ud.magic = lit(ud.magic, 1.8);
+  mesh.material = matOf(ud, mode);
+}
+
 const DECK_NIGHT = pave(MATS.stone.clone());   // the paving and the rose also show by night
 lawnify(MATS.grass, 0.6);   // at night: same pattern, quieter
 
@@ -828,10 +874,14 @@ const BRONZE = {
   magic: std(0x4a2b22, 0.35, 0.6),
 };
 const isBronze = p => (p.path === 'BATIMENTS/Rotonde/Batiment/Toiture' && p.name === 'Toit')
-  || (p.path === 'ROCHERS/Rochers/Entree bas' && p.name === 'Panneau entree');
+  || (p.path === 'ROCHERS/Rochers/Entree bas' && p.name === 'Panneau entree')
+  || (p.path === 'BATIMENTS/Rotonde/Campanile' && /^(Toit campanile|Culot campanile|Colonnes campanile)/.test(p.name));   // the campanile: all bronze but its gilded bell and spire
 
 function dayKey(p) {
   const n = p.name.toLowerCase(), layer = p.path.split('/')[0];
+  if (p.path.endsWith('Tour L/Corps principal') && /^pierre/.test(n)) return 'greystone';
+  if (p.path.endsWith('/Tourelle N') && n === 'sphere') return 'wall';   // castle pink, not gilded
+  if (p.path.endsWith('/Tour O') && n === 'jonction pointe') return 'trim';   // white, under the gilded spire
   if (/^feuillage/.test(n)) return 'hedge';
   if (n === 'rampe' || n === 'rampe balcon') return 'deck';   // the bridge's walkway and the landing by the gate
   if (/^rampe/.test(n)) return 'trim';
@@ -839,7 +889,7 @@ function dayKey(p) {
   if (p.path === 'BATIMENTS/Batiment J/Corps batiment' && n === 'vitres') return 'leaded';   // leaded panes (see leaded())
   if (p.mat === 'iron' || p.mat === 'lantern' || p.mat === 'grass' || p.mat === 'water') return p.mat;
   if (p.mat === 'rock' || /^rocher/.test(n)) return 'rock';
-  if (/faitage|drapeau|chouette|sphere|cloche|^pointe|jonction pointe|^ornement/.test(n)) return 'gold';
+  if (/faitage|drapeau|chouette|sphere|cloche|^pointe|jonction pointe|^ornement/.test(n) || n === 'toiture octogonale') return 'gold';   // the octagonal turret (M): a metal roof in gold leaf, like Tour O's spire
   if (/arbre|branche|^tronc/.test(n)) return 'tree';
   if (/^muraille/.test(n)) return layer === 'BASE' ? 'base' : 'wall';
   if (/colombage|porte|pont levis|charpente|escalier bois|medaillon/.test(n)) return 'timber';
@@ -2089,6 +2139,7 @@ async function loadCastle() {
   }
 
   for (const p of header.parts) {
+    if (p.name === 'Toiture octogonale') p.mat = 'stone';   // gold, not slates: by night too, as Tour O's spire
     if (p.name === 'Base du jardinet') p.mat = 'rock';   // the little garden's terraces are rockwork like the rest; only "Herbe" is lawn
     const [v0, vn] = p.v, [i0, iN] = p.i;
     const pos = new Float32Array(vn * 3);
@@ -2112,6 +2163,7 @@ async function loadCastle() {
     mesh.castShadow = mesh.receiveShadow = p.mat !== 'lantern';
     mesh.userData = { name: p.name, path: p.path, night, day, magic: bronze ? (key === 'roof' ? BRONZE.magic : BRONZE.day) : MAGIC_MATS[key] };
     castle.add(mesh);
+    if (p.name === 'Tour partie basse' && p.path.includes('/Tour L/')) litRecesses(mesh);
     parts.push({ mesh, layerName: p.path.split('/')[0], key: subKey(p.path), dayKey: key });
   }
   addBridgeLanterns();
