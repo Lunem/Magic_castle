@@ -1397,6 +1397,7 @@ function applyTheme(m) {
   renderer.shadowMap.needsUpdate = true;
   setWaterfall(m);
   setLanterns(m);
+  for (const p of parts) if (p.mesh.userData.tracery) p.mesh.userData.tracery.visible = !T.paper && m !== 'stars';
   clouds.visible = !!T.clouds;
   setFountainLook(m);
   fountainsBtn.disabled = !moat.visible || !!moatUniforms.uFrozen.value;   // no moat, or frozen
@@ -2009,6 +2010,13 @@ const STAINED_GLASS = [
   { path: 'BATIMENTS/Tour G/Corps batiment', name: 'Vitrail', svg: 'textures/vitrail-tour-g.svg', u: '-y', v: 'z' },
   { path: 'DONJON/Corps partie superieure', name: 'Vitrail gauche', svg: 'textures/vitrail-donjon.svg', u: '-y', v: 'z' },  // front
   { path: 'DONJON/Corps partie superieure', name: 'Vitrail droit', svg: 'textures/vitrail-donjon.svg', u: 'y', v: 'z' },    // back
+  // the four gothic windows of the rotunda gallery, at the back (tools/make_gothic_vitrail.py); 'h': fitted to each window's own plane
+  // the tall window of the rotunda's annexe: colour zones after the real one; dark glass by day like the others
+  { path: 'BATIMENTS/Batiment D et Tour O/Corps batiment D', name: 'Vitrail-2', svg: 'textures/vitrail-batiment-d-2.svg', u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 },
+  { path: 'BATIMENTS/Batiment D et Tour O/Corps batiment D', name: 'Vitrail-1', svg: 'textures/vitrail-batiment-d-1.svg', u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 },
+  { path: 'BATIMENTS/Rotonde/Batiment/Corps batiment', name: 'Petit vitrail', svg: 'textures/vitrail-petit.svg', u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 },
+  { path: 'BATIMENTS/Rotonde/Batiment annexe H', name: 'Grand vitrail', svg: 'textures/vitrail-grand.svg', u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 },
+  ...[1, 2, 3, 4].map(k => ({ path: 'BATIMENTS/Rotonde/Batiment/Corps batiment', name: `Vitrail-${k}`, svg: `textures/vitrail-rotonde-${k}.svg`, u: 'h', v: 'z', glow: 1.1, dayGlow: 0, dayTint: 0x5a6476, tracery: true })),   // by day, seen from outside: dark glass reflecting the sky
 ];
 const GLASS_TEX_W = 600, GLASS_TEX_H = 1000;
 
@@ -2029,16 +2037,22 @@ async function applyStainedGlass() {
       tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
 
       const geo = part.mesh.geometry;
-      const uvOf = planarUV(geo.boundingBox, g.u, g.v);
+      const uvOf = g.u === 'h' ? windowPlaneUV(geo) : planarUV(geo.boundingBox, g.u, g.v);
+      if (g.tracery && !part.mesh.userData.tracery) addTracery(part, geo);
       const P = geo.attributes.position.array, uv = new Float32Array(P.length / 3 * 2);
       for (let i = 0; i < uv.length / 2; i++) uv.set(uvOf(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]), i * 2);
       geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
 
       // Glass lets light through: a little glow by day, backlit at night.
       const day = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff,
-        emissiveIntensity: 0.3, roughness: 0.25, flatShading: true });
+        emissiveIntensity: g.dayGlow ?? 0.3, roughness: 0.25, flatShading: true });
+      if (g.dayTint) {   // colours barely show through; a flat sky-grey sheen stands in for the reflection
+        day.color.setHex(g.dayTint); day.roughness = 0.1; day.metalness = 0.1;
+        day.emissiveMap = null; day.emissive.setHex(0x3a4a5e); day.emissiveIntensity = 1;
+      }
       const night = day.clone();
-      night.emissiveIntensity = 1.6;
+      if (g.dayTint) { night.color.setHex(0xffffff); night.roughness = 0.25; night.metalness = 0; night.emissiveMap = tex; night.emissive.setHex(0xffffff); }   // backlit at night: full colours
+      night.emissiveIntensity = g.glow ?? 1.6;   // big pale panes need less, or their colours wash out
 
       if (hovered === part.mesh) setHover(null);
       const ud = part.mesh.userData;
@@ -2056,6 +2070,78 @@ async function applyStainedGlass() {
   }
 }
 
+// A vertical window facing any direction: its frame in the model (z up). u runs along its width
+// (left to right for someone outside), v up the model's z, n points outwards.
+function windowFrame(geo) {
+  const P = geo.attributes.position.array, n = P.length / 3;
+  let cx = 0, cy = 0;
+  for (let i = 0; i < n; i++) { cx += P[i * 3]; cy += P[i * 3 + 1]; }
+  cx /= n; cy /= n;
+  let sxx = 0, sxy = 0, syy = 0;
+  for (let i = 0; i < n; i++) { const dx = P[i * 3] - cx, dy = P[i * 3 + 1] - cy; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+  const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);                 // the window's width direction
+  let nx = -Math.sin(ang), ny = Math.cos(ang);                        // its normal, in the ground plane
+  if (nx * (cx + 20) + ny * (cy + 8) < 0) { nx = -nx; ny = -ny; }     // pointing away from the castle's middle
+  const ux = -ny, uy = nx;
+  let u0 = Infinity, u1 = -Infinity, d1 = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const dx = P[i * 3] - cx, dy = P[i * 3 + 1] - cy;
+    const u = dx * ux + dy * uy; u0 = Math.min(u0, u); u1 = Math.max(u1, u);
+    d1 = Math.max(d1, dx * nx + dy * ny);                             // outer face of the glass
+  }
+  return { cx, cy, ux, uy, nx, ny, u0, u1, d1, z0: geo.boundingBox.min.z, z1: geo.boundingBox.max.z };
+}
+function windowPlaneUV(geo) {
+  const F = windowFrame(geo);
+  return (x, y, z) => [((x - F.cx) * F.ux + (y - F.cy) * F.uy - F.u0) / (F.u1 - F.u0), (z - F.z0) / (F.z1 - F.z0)];
+}
+
+// Stone tracery in relief on the rotunda's windows: ribs round each lancet and the inner arch, the sill,
+// mullions, and rings round the oculi and the trefoil. Drawn in the glass drawing's own units
+// (tools/make_gothic_vitrail.py: 370 x 491, y down), so the ribs sit on the lead lines.
+const TRACERY_SVG = { W: 370, H: 491 };
+function traceryArch(x0, x1, ys, ap, bottom, n = 12) {   // the pointed arch of arch_path() in the generator, as points
+  const w = x1 - x0, h = ys - ap, r = (w * w / 4 + h * h) / w, xc = (x0 + x1) / 2;
+  const cL = x0 + r, cR = x1 - r;
+  const aL = Math.atan2(ap - ys, xc - cL) + 2 * Math.PI, aR = Math.atan2(ap - ys, xc - cR);
+  const pts = [[x0, bottom], [x0, ys]];
+  for (let k = 1; k <= n; k++) { const a = Math.PI + (aL - Math.PI) * k / n; pts.push([cL + r * Math.cos(a), ys + r * Math.sin(a)]); }
+  for (let k = 1; k <= n; k++) { const a = aR + (0 - aR) * k / n; pts.push([cR + r * Math.cos(a), ys + r * Math.sin(a)]); }
+  pts.push([x1, bottom]);
+  return pts;
+}
+function traceryRing(cx, cy, r, n = 16) {
+  return Array.from({ length: n + 1 }, (_, k) => [cx + r * Math.cos(k / n * 2 * Math.PI), cy + r * Math.sin(k / n * 2 * Math.PI)]);
+}
+const TRACERY_MAT = DAY_MATS.trim;
+function addTracery(part, geo) {
+  const F = windowFrame(geo), { W, H } = TRACERY_SVG;
+  // drawing -> model: x across the width, y down from the top
+  const at = (x, y, out) => {
+    const u = F.u0 + x / W * (F.u1 - F.u0), z = F.z1 - y / H * (F.z1 - F.z0);
+    return new THREE.Vector3(F.cx + F.ux * u + F.nx * out, F.cy + F.uy * u + F.ny * out, z);
+  };
+  // same layout as the drawing (MULL_X, FORK_Y, APEX_Y, SIDE_X, SIDE_APEX_Y, TREFOIL in the generator)
+  const MX = [81, 289], FORK = 200, APEX = 58, SIDE = [15, 355], SIDE_APEX = 140, TRE = [185, 30];
+  const paths = [];   // [points, thickness in drawing units]
+  paths.push([traceryArch(MX[0], MX[1], FORK, APEX, H).slice(1, -1), 18]);            // the central arch, fork to fork
+  for (const xm of MX) paths.push([[[xm, H], [xm, FORK]], 22]);                     // mullions
+  paths.push([traceryArch(SIDE[0], MX[0], FORK, SIDE_APEX, H).slice(1, -1), 15]);     // small arch, left
+  paths.push([traceryArch(MX[1], SIDE[1], FORK, SIDE_APEX, H).slice(1, -1), 15]);     // small arch, right
+  paths.push([traceryRing(TRE[0], TRE[1], 15), 7]);                                   // round the trefoil
+  const group = new THREE.Group();
+  for (const [pts, t] of paths) {
+    const curve = new THREE.CurvePath();
+    const P3 = pts.map(([x, y]) => at(x, y, F.d1 + 0.2));   // standing just proud of the glass
+    for (let k = 0; k < P3.length - 1; k++) curve.add(new THREE.LineCurve3(P3[k], P3[k + 1]));
+    const radius = t / W * (F.u1 - F.u0) * 0.5;
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, Math.max(4, (P3.length - 1) * 2), radius, 4, false), TRACERY_MAT);
+    tube.castShadow = tube.receiveShadow = true;
+    group.add(tube);
+  }
+  part.mesh.add(group);   // in the model's coordinates: it follows the explode
+  part.mesh.userData.tracery = group;
+}
 function planarUV(box, uAxis, vAxis) {
   const axis = a => ({ i: 'xyz'.indexOf(a.slice(-1)), flip: a[0] === '-' });
   const U = axis(uAxis), V = axis(vAxis);
