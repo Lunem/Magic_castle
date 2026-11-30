@@ -3,8 +3,8 @@
 Each window is a pointed arch, about 37 x 49 model units. The drawing fills that arch: three lancets
 split by mullions, small oculi above the side lancets and a trefoil of three coloured circles at the top.
 Inside: a blue and violet brick wall, a pink chequered floor, banners in the side lancets and a heraldic
-motif in the middle one (crown, fleur-de-lis shield, radiant sun, tower), with lead lines throughout.
-No characters: the windows take their structure and colours from the real ones, not their scenes.
+in the middle one large abstract masses of colour cut into leaded glass, laid out after the colours of the
+real windows seen from inside (so mirrored for the outside). No characters, no faces: only masses of colour.
 
 Usage: python3 tools/make_gothic_vitrail.py   ->  textures/vitrail-rotonde-1.svg ... -4.svg
 """
@@ -113,6 +113,66 @@ def motif(kind, cx, cy):
         out.append(f'<rect x="{cx-4}" y="{cy+2}" width="8" height="10" fill="#3fb0ea"/>')
     return out
 
+# The central masses of each window: (path, colour), in the drawing's units, as seen from inside;
+# window() mirrors them. Abstract: they keep the real windows' colours and where they sit, nothing else.
+ZONES_INSIDE = [
+    [   # a tall dark violet mass flaring at its foot, purple and pink folds, a yellow diagonal
+        ('M262,100 L292,100 L292,140 L262,140 Z', '#f08a28'), ('M262,140 L292,140 L292,180 L262,180 Z', '#f6c238'),
+        ('M262,180 L292,180 L292,220 L262,220 Z', '#f08a28'), ('M262,220 L292,220 L292,260 L262,260 Z', '#3f6fd6'),
+        ('M262,260 L292,260 L292,300 L262,300 Z', '#f6c238'),
+        ('M150,150 C150,118 168,104 196,108 C222,112 232,140 226,186 C232,262 252,332 302,372 L68,372 C118,332 140,262 146,190 C147,175 148,160 150,150 Z', '#241a33'),
+        ('M185,150 C196,205 201,285 216,372 L156,372 C169,285 174,205 185,150 Z', '#6a3fb0'),
+        ('M158,150 L185,128 L212,150 L185,176 Z', '#8a5ad0'),
+        ('M222,326 C244,342 272,358 302,372 L232,372 Z', '#d04a8a'),
+        ('M148,326 C126,342 98,358 68,372 L138,372 Z', '#a83c86'),
+        ('M246,132 L254,135 L206,372 L198,372 Z', '#f2c638'),
+        ('M236,96 C244,84 262,86 266,100 C262,112 244,112 236,96 Z', '#7ac89a'),
+    ],
+    [   # a blue drop at the top, an orange swirl, a green swirl, a blue and gold mass at the foot
+        ('M96,250 C80,226 70,200 82,184 C98,196 110,222 112,246 Z', '#b8f0a8'),        # pale fans beside the swirls
+        ('M286,236 C306,212 318,188 306,172 C290,186 278,210 276,232 Z', '#ffe0a0'),
+        ('M174,176 C178,196 184,214 192,226 C186,204 182,190 180,176 Z', '#d8f0ff'),
+        ('M185,88 C216,94 226,130 211,160 C200,182 170,182 159,160 C144,130 154,94 185,88 Z', '#2d58c8'),
+        ('M185,162 L204,218 L166,218 Z', '#6fb6f0'),
+        ('M220,214 C252,196 290,214 296,246 C300,284 262,300 232,292 C214,284 206,262 204,244 Z', '#f07a28'),
+        ('M228,250 C246,240 274,250 278,270 C264,286 240,286 228,272 Z', '#f6c238'),
+        ('M70,244 C96,226 140,238 152,268 C160,300 124,320 96,310 C76,300 64,272 70,244 Z', '#3fc04a'),
+        ('M150,372 C160,330 175,320 185,318 C195,320 210,330 220,372 Z', '#2a48b0'),
+        ('M160,320 L210,320 L205,338 L165,338 Z', '#e8b830'),
+    ],
+    'panes',   # rose and gold columns of rectangular panes, a red band across the top (built by panes())
+    [   # a broad golden orange round mass, red above it, a white patch, green at the foot
+        ('M128,236 C108,214 102,190 114,176 C128,188 140,212 142,232 Z', '#ffe8b0'),
+        ('M272,236 C292,214 298,190 286,176 C272,188 260,212 258,232 Z', '#ffe8b0'),
+        ('M145,280 C145,236 172,218 200,218 C232,218 256,240 256,280 C256,322 230,342 200,342 C170,342 145,322 145,280 Z', '#f0a830'),
+        ('M150,200 C160,170 200,165 216,190 C221,215 190,230 165,225 C150,220 145,210 150,200 Z', '#d8303a'),
+        ('M214,200 C214,180 228,172 238,172 C250,172 260,184 260,200 C260,218 248,226 238,226 C226,226 214,218 214,200 Z', '#eef2f8'),
+        ('M150,372 C155,340 175,330 200,336 C226,330 246,346 252,372 Z', '#3f9a48'),
+        ('M226,172 C234,158 252,158 258,176 Z', '#d03030'),
+        ('M110,320 C118,300 134,300 140,320 L140,372 L110,372 Z', '#7a4ac0'),
+    ],
+]
+def panes(rng):
+    """Columns of rectangular panes in shades of rose and gold, a red band and a few gold panes on top:
+    the colours of the real window, as a leaded grid."""
+    out = []
+    cols = [(112, 150, ['#e86aa0', '#f08ab8', '#d85890', '#f4b0c8']), (150, 186, ['#f08ab8', '#e86aa0', '#f4b0c8', '#c84880']),
+            (190, 224, ['#c89030', '#e8b830', '#b07828', '#f2c638']), (224, 258, ['#e8b830', '#c89030', '#f2c638', '#a86e22'])]
+    for x0, x1, pal in cols:
+        y = 372.0
+        top = 150 + rng.uniform(-10, 10)
+        while y > top:
+            h = rng.uniform(22, 40)
+            out.append((x0, max(top, y - h), x1, y, rng.choice(pal)))
+            y -= h
+    out.append((112, 128, 258, 150, '#c8303a'))
+    out.append((150, 108, 224, 128, '#d8333f'))
+    out.append((172, 92, 202, 108, '#f2c638'))
+    return out
+
+ZONES = ZONES_INSIDE[::-1]   # the photos are taken from inside: from outside the windows come in reverse order
+ZONES = [ZONES[1], ZONES[2], ZONES[0], ZONES[3]]   # in the order of the windows round the gallery
+
 VARIANTS = [
     dict(motif='crown',  bricks=['#2d4fb8', '#3f6fd6', '#5b86e6', '#4a3ea8', '#6fa0f0'], banners=(['#d8333f', '#f6c945', '#ff7a3d'], 'chevrons'), trefoil=['#4fc35a', '#3f8fe8', '#ff8a5a']),
     dict(motif='shield', bricks=['#4a3ea8', '#6a4fc8', '#3f6fd6', '#7a5cc8', '#2d4fb8'], banners=(['#2c8a4a', '#f6c945', '#4fc35a'], 'stripes'), trefoil=['#d8333f', '#f6c945', '#3f8fe8']),
@@ -140,6 +200,8 @@ def window(variant, seed):
            '<defs>',
            f'<clipPath id="inner"><path d="{arch_path(m, W - m, ARCH_H + 4, m * 1.4, bottom)}"/></clipPath>',
            f'<clipPath id="central"><path d="{arch_path(MULL_X[0], MULL_X[1], FORK_Y, APEX_Y, bottom)}"/></clipPath>',
+           '<linearGradient id="sheen" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.16"/>'
+           '<stop offset="0.5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.1"/></linearGradient>',
            '<radialGradient id="glow" cx="50%" cy="40%" r="65%"><stop offset="0" stop-color="#fff" stop-opacity="0.18"/>'
            '<stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>',
            '</defs>']
@@ -151,14 +213,24 @@ def window(variant, seed):
     # banners: in each side lancet, and a slim one in each top spandrel
     cols, kind = variant['banners']
     for cx in (MULL_X[0] / 2 + m / 2, (W + MULL_X[1]) / 2 - m / 2):
-        g += banner(cx - 13, 200, 26, 110, cols, kind)
+        g += banner(cx - 13, 200, 26, 80, cols, kind)
+        for k in range(5):   # a row of narrow coloured panes standing on the floor, like the crowds at the sides
+            x = cx - 26 + k * 11 + rng.uniform(-1, 1); h_ = rng.uniform(40, 58)
+            col = rng.choice(['#d8333f', '#3f8fe8', '#4fc35a', '#f6c945', '#b45fd0', '#ff8ab8', '#2d4fb8'])
+            g.append(f'<path d="M{x:.1f},{floor_y} L{x:.1f},{floor_y - h_ + 5:.1f} Q{x + 4.5:.1f},{floor_y - h_ - 3:.1f} {x + 9:.1f},{floor_y - h_ + 5:.1f} L{x + 9:.1f},{floor_y} Z" fill="{col}"/>')
     for _ in range(18):
         g.append(sparkle(rng.uniform(m, W - m), rng.uniform(70, floor_y - 10), rng.uniform(2, 5)))
     g.append('</g>')
     out += g
     # the central lancet: its motif and sparkles
     c = [f'<g clip-path="url(#central)" stroke="{LEAD}" stroke-width="1.6" stroke-linejoin="round">']
-    c += motif(variant['motif'], W / 2, 250)
+    Z = ZONES[variant['index']]
+    if Z == 'panes':   # rectangular panes, each one leaded, with a sheen
+        for x0, y0, x1, y1, col in panes(rng):
+            c.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{x1 - x0:.1f}" height="{y1 - y0:.1f}" fill="{_shade(col, rng.uniform(-0.1, 0.1))}" stroke="{LEAD}" stroke-width="2.2"/>')
+            c.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{x1 - x0:.1f}" height="{y1 - y0:.1f}" fill="url(#sheen)" stroke="none"/>')
+    else:
+        c += glassify([f'<path d="{d}" fill="{col}"/>' for d, col in Z], rng, size=16.0)
     for _ in range(12):
         c.append(sparkle(rng.uniform(MULL_X[0] + 12, MULL_X[1] - 12), rng.uniform(APEX_Y + 40, floor_y - 10), rng.uniform(3, 6)))
     c.append(f'<rect x="0" y="0" width="{W}" height="{H}" fill="url(#glow)" stroke="none"/>')
@@ -536,6 +608,7 @@ def vitrail_e(seed=41):
 
 if __name__ == '__main__':
     for i, v in enumerate(VARIANTS, 1):
+        v['index'] = i - 1
         fn = f'textures/vitrail-rotonde-{i}.svg'
         open(fn, 'w').write(window(v, 100 + i))
         print(fn)
