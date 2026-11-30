@@ -285,12 +285,13 @@ addEventListener('unhandledrejection', ev => showError(ev.reason));
 
 // ---------- Renderer, scene, camera ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));   // 1.5x is plenty with multisampling; 2x costs ~80% more pixels
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;   // the sun and the castle stand still: shadows are redrawn only when something moves (see the loop)
 document.body.prepend(renderer.domElement);
 renderer.domElement.addEventListener('webglcontextlost', () => showError('WebGL context lost: the graphics card stopped rendering this page.'));
 
@@ -1214,6 +1215,146 @@ function setLanterns(m) {
   lanternGlass.emissiveIntensity = day ? 0.2 : T.sky === SKY_GOLDEN ? 1.2 : 3.0;
 }
 
+// ---------- Waterfall beside the grotto: a sheet of water spilling over the rock into the left basin ----------
+// Built in world units, then expressed in the model's coordinates and hung on the rock, so it follows the explode.
+const waterfallUniforms = { uTime: { value: 0 }, uTint: { value: new THREE.Color(1, 1, 1) }, uFrozen: { value: 0 } };
+let waterfall = null, waterfallMist = null, waterfallProps = null, waterfallIce = null, waterfallPool = null, waterfallPoolWater = null;
+const ICE_MAT = new THREE.MeshStandardMaterial({ color: 0xd4ecf8, roughness: 0.06, metalness: 0.25, transparent: true, opacity: 0.82,
+  emissive: 0x9cc4dc, emissiveIntensity: 0.18, flatShading: true });   // clear ice with a faint blue; the facets and gloss make it read against the snow
+function addWaterfall(center, baseY) {
+  const rock = parts.find(p => p.mesh.userData.name === 'Gros rocher entree bas');
+  if (!rock) return;
+  const toModel = (x, y, z) => [x + center.x, center.y - z, y - baseY];   // world -> model (z up)
+  const ZC = -236, N = 40, M = 8;
+  // the water's path, seen from the side (world x, y): out of a little pool on the terrace, over the lip,
+  // down onto a rock step halfway, across it, and down again into the basin
+  const PATH = [[-170, 112.4], [-177, 111.6], [-182, 106], [-185, 92], [-187, 74], [-188.5, 61.5], [-193, 60.5], [-197.5, 58.5],
+    [-200, 50], [-201, 30], [-201.5, 10], [-202, MOAT_LEVEL - 1]];
+  const segLen = PATH.slice(1).map((q, k) => Math.hypot(q[0] - PATH[k][0], q[1] - PATH[k][1]));
+  const total = segLen.reduce((a, b) => a + b, 0);
+  const along = v => {   // point on the path at a fraction v of its length
+    let d = v * total, k = 0;
+    while (k < segLen.length - 1 && d > segLen[k]) d -= segLen[k++];
+    const f = Math.min(d / segLen[k], 1), [ax, ay] = PATH[k], [bx, by] = PATH[k + 1];
+    return [ax + (bx - ax) * f, ay + (by - ay) * f];
+  };
+  const pos = [], uv = [], idx = [];
+  for (let i = 0; i <= N; i++) {
+    const v = i / N, [x, y] = along(v);
+    const W = 12 + 10 * v;                                           // narrow at the pool's spout, wider at the foot
+    for (let j = 0; j <= M; j++) {
+      const u = j / M, z = ZC + (u - 0.5) * W + Math.sin(v * 11 + u * 3) * 0.6;
+      pos.push(...toModel(x, y + 0.3, z)); uv.push(u, v);
+    }
+  }
+  for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) {
+    const a = i * (M + 1) + j, b = a + M + 1;
+    idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  // the props it needs: a small stone-ringed pool on the terrace, and a rock step halfway down
+  waterfallProps = new THREE.Group();
+  rock.mesh.add(waterfallProps);
+  const stone = DAY_MATS.rock;
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(11, 2.6, 5, 12, Math.PI * 2 - 1.0), stone);
+  rim.position.set(...toModel(-163, 112.2, ZC));
+  rim.rotation.z = Math.PI + 0.5;          // the gap in the ring faces the lip (towards -x in the world)
+  rim.scale.set(1, 1, 0.65);
+  const pool = new THREE.Mesh(new THREE.CircleGeometry(10, 16), waterMat(0x2e9cae, 0.1, 0.15));
+  pool.position.set(...toModel(-163, 112.6, ZC));
+  const spout = new THREE.Mesh(new THREE.BoxGeometry(8, 9, 2.5), stone);       // the worn notch the water runs over
+  spout.position.set(...toModel(-175, 110.4, ZC));
+  const step = new THREE.Mesh(new THREE.DodecahedronGeometry(1, 0), stone);   // rock step halfway down
+  step.position.set(...toModel(-192, 56, ZC));
+  step.scale.set(8, 15, 4.5);              // model axes: x (out from the face), y (along it), z (up)
+  for (const m of [rim, pool, spout, step]) { m.castShadow = m.receiveShadow = true; waterfallProps.add(m); }
+  // frozen (Xmas): icicles under the lip and under the step instead of the falling water, and an iced-over pool
+  waterfallPool = pool; waterfallPoolWater = pool.material;
+  waterfallIce = new THREE.Group();
+  waterfallProps.add(waterfallIce);
+  const hang = (x, y, z0, z1, count, minLen, maxLen) => {
+    for (let k = 0; k < count; k++) {
+      const len = minLen + (maxLen - minLen) * (0.5 + 0.5 * Math.sin(k * 2.7 + x)) * (0.6 + 0.4 * Math.random());
+      const r = 0.9 + len * 0.07 + Math.random() * 0.6;
+      const ice = new THREE.Mesh(new THREE.ConeGeometry(r, len, 5), ICE_MAT);
+      const z = z0 + (z1 - z0) * (k + 0.5 + (Math.random() - 0.5) * 0.6) / count;
+      ice.position.set(...toModel(x + (Math.random() - 0.5) * 1.5, y - len / 2, z));
+      ice.rotation.x = -Math.PI / 2;     // cone tip down (model z is up)
+      ice.castShadow = true;
+      waterfallIce.add(ice);
+    }
+  };
+  hang(-177.5, 110, ZC - 9, ZC + 9, 13, 10, 40);   // under the spout
+  hang(-197, 57, ZC - 8, ZC + 8, 10, 6, 24);       // under the step
+  hang(-201.5, 30, ZC - 4, ZC + 4, 4, 4, 12);      // a few lower down, where the water ran
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: waterfallUniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `
+      uniform float uTime, uFrozen; uniform vec3 uTint; varying vec2 vUv;
+      float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+      void main() {
+        float t = uTime * (1.0 - uFrozen);
+        vec2 q = vec2(vUv.x * 14.0, vUv.y * 4.0 - t * 2.6);           // streaks racing down
+        float streak = n(q) * 0.6 + n(q * vec2(2.3, 1.7) + 4.0) * 0.4;
+        float foam = smoothstep(0.55, 0.9, n(vec2(vUv.x * 24.0, vUv.y * 9.0 - t * 4.0)));
+        float edge = smoothstep(0.0, 0.18, vUv.x) * smoothstep(1.0, 0.82, vUv.x);
+        edge *= 0.55 + 0.45 * n(vec2(vUv.y * 6.0 - t * 2.0, 1.0));   // ragged sides
+        float a = (0.45 + 0.5 * streak + 0.3 * foam) * edge * smoothstep(0.0, 0.04, vUv.y);
+        vec3 c = mix(vec3(0.72, 0.86, 0.95), vec3(1.0), streak * 0.6 + foam + smoothstep(0.85, 1.0, vUv.y));   // whiter at the foot
+        gl_FragColor = vec4(c * uTint, clamp(a, 0.0, 0.95));
+      }`,
+  });
+  waterfall = new THREE.Mesh(geo, mat);
+  waterfall.renderOrder = 2;
+  rock.mesh.add(waterfall);
+  // foam and spray where it lands
+  const S = 160, sp = new Float32Array(S * 3), sd = new Float32Array(S * 3);
+  const foot = toModel(-202, MOAT_LEVEL + 1, ZC);   // spray where it lands in the basin (none on the step: it read as smoke)
+  for (let i = 0; i < S; i++) { sp.set(foot, i * 3); sd.set([Math.random(), Math.random(), Math.random()], i * 3); }
+  const mg = new THREE.BufferGeometry();
+  mg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+  mg.setAttribute('aSeed', new THREE.BufferAttribute(sd, 3));
+  const mm = new THREE.ShaderMaterial({
+    uniforms: { ...waterfallUniforms, uPR: castleStarUniforms.uPR }, transparent: true, depthWrite: false,
+    vertexShader: `
+      attribute vec3 aSeed; uniform float uTime, uPR, uFrozen; varying float vA;
+      void main() {
+        float life = 1.2 + aSeed.x, s = fract(uTime / life + aSeed.y);
+        float ang = aSeed.z * 6.2832, r = (4.0 + 14.0 * aSeed.x) * sqrt(s);
+        vec3 p = position + vec3(cos(ang) * r, sin(ang) * r * 1.3, 10.0 * s * (1.0 - s) * (0.5 + aSeed.y) + 1.0);   // model: z up
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = clamp((5.0 + 9.0 * s) * uPR * 900.0 / -mv.z, 1.0, 40.0 * uPR);
+        vA = (1.0 - s) * smoothstep(0.0, 0.1, s) * (1.0 - uFrozen);
+      }`,
+    fragmentShader: `
+      uniform vec3 uTint; varying float vA;
+      void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = (1.0 - smoothstep(0.2, 1.0, d)) * vA * 0.35;
+        if (a < 0.003) discard; gl_FragColor = vec4(uTint, a); }`,
+  });
+  waterfallMist = new THREE.Points(mg, mm);
+  waterfallMist.frustumCulled = false; waterfallMist.renderOrder = 3;
+  rock.mesh.add(waterfallMist);
+  setWaterfall(mode);
+}
+function setWaterfall(m) {
+  if (!waterfall) return;
+  const T = THEMES[m], W = WATER_OF[m] ?? 'day';
+  waterfall.visible = waterfallMist.visible = waterfallProps.visible = moat.visible;   // no water on the blueprint sheet or in the starry void
+  const frozen = moatUniforms.uFrozen.value > 0.5;
+  waterfall.visible = waterfallMist.visible = moat.visible && !frozen;   // frozen: icicles instead of falling water
+  waterfallIce.visible = frozen;
+  waterfallPool.material = frozen ? ICE_MAT : waterfallPoolWater;
+  waterfallUniforms.uFrozen.value = moatUniforms.uFrozen.value;
+  waterfallUniforms.uTint.value.set(W === 'day' ? 0xffffff : W === 'golden' ? 0xffd8b8 : W === 'show' ? 0x8f7ad8 : W === 'ice' ? 0xf0f8ff : W === 'iceNight' ? 0xb8b8f0 : 0x6f86c8);
+}
+
 // ---------- Post-processing: soft glow ----------
 // The composer's own buffers are multisampled: the renderer's antialias flag doesn't reach post-processing
 const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
@@ -1251,6 +1392,8 @@ function applyTheme(m) {
   ground.visible = T.ground !== null;
   if (ground.visible) ground.material.color.setHex(T.ground);
   setWater(m);
+  renderer.shadowMap.needsUpdate = true;
+  setWaterfall(m);
   setLanterns(m);
   clouds.visible = !!T.clouds;
   setFountainLook(m);
@@ -1829,6 +1972,8 @@ async function loadCastle() {
   // Sit the castle on the ground, centered on the origin.
   castleBaseY = -all.min.z;
   castle.position.set(-center.x, castleBaseY, center.y);
+  addWaterfall(center, castleBaseY);
+  renderer.shadowMap.needsUpdate = true;
   ground.position.y = 0;
   const h = all.max.z - all.min.z;
   controls.target.set(0, h * 0.42, 0);
@@ -3286,14 +3431,25 @@ applyTheme(mode);   // after the hover code above is ready
 
 // ---------- Loop ----------
 const clock = new THREE.Clock();
+// Frame pacing: 60 fps while you handle the view or a show is on, 30 fps when the scene is just being watched
+// (water and clouds move slowly enough). Saves the GPU, and the fan, on fast screens.
+let lastInput = 0, lastFrame = 0;
+for (const ev of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'touchstart']) addEventListener(ev, () => { lastInput = performance.now(); }, { passive: true });
 renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.05);
   const now = performance.now();
+  const busy = now - lastInput < 2500 || animating || travel || controls.autoRotate || fireworks.visible || THEMES[mode].tales
+    || fountainUniforms.uOn.value > 0 || THEMES[mode].floating;
+  if (now - lastFrame < (busy ? 1000 / 62 : 1000 / 31)) return;
+  lastFrame = now;
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const wasAnimating = animating;
   updateExplode(dt);
+  if (wasAnimating || animating || THEMES[mode].floating) renderer.shadowMap.needsUpdate = true;   // parts are moving (incl. their last step)
   pick(now);
   starUniforms.uTime.value = castleStarUniforms.uTime.value = waterUniforms.uWaterTime.value = now / 1000;
   updateFireworks(now / 1000);
   updateFountains(now / 1000, dt);
+  waterfallUniforms.uTime.value = now / 1000;
   mistUniforms.uTime.value = now / 1000;
   if (clouds.visible) clouds.rotation.y += dt * 0.006;   // a slow drift, one turn in ~17 min
   updateShine(now / 1000);
