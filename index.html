@@ -248,6 +248,7 @@
     <button id="enter" disabled title="Travel through the castle">Enter</button>
     <button id="spin">Spin</button>
     <button id="fountains" title="Water jets in the moat, on each side of the bridge">Fountains</button>
+    <button id="dragon" title="The dragon of the grotto">Dragon</button>
     <button id="labels" class="primary" title="Highlight parts and show their names on hover">Labels</button>
   </span>
 </div>
@@ -1525,6 +1526,7 @@ composer.addPass(new OutputPass());
 
 // ---------- Mode switch ----------
 const matOf = (ud, m) => ud[THEMES[m].mats ?? m];   // a theme can reuse another's materials
+let caveDragon = null, dragonRunning = false;   // the dragon of the grotto (see the Dragon button below)
 function applyTheme(m) {
   const T = THEMES[m];
   mode = m;
@@ -1546,6 +1548,15 @@ function applyTheme(m) {
   clouds.visible = !!T.clouds;
   setFountainLook(m);
   fountainsBtn.disabled = !moat.visible || !!moatUniforms.uFrozen.value;   // no moat, or frozen
+  {   // no dragon among the stars, on the blueprint, or without ground; switched off if it was on
+    const btn = document.getElementById('dragon'), none = /^(stars|blueprint)/.test(m) || !moat.visible;
+    if (none && btn.classList.contains('primary')) btn.click();
+    btn.disabled = none;
+    if (caveDragon) {
+      if (none) caveDragon.root.visible = false;   // gone at once, not left standing among the stars or on the plan
+      else dragonLook(caveDragon);                 // smoke and fire to suit the new look
+    }
+  }
   bloom.strength = T.bloom[0]; bloom.threshold = T.bloom[1];
   stars.visible = T.stars;
   voidStars.visible = !!T.voidStars;
@@ -3698,7 +3709,7 @@ for (const ev of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'touchstart'
 renderer.setAnimationLoop(() => {
   const now = performance.now();
   const busy = now - lastInput < 2500 || animating || travel || controls.autoRotate || fireworks.visible || THEMES[mode].tales
-    || fountainUniforms.uOn.value > 0 || THEMES[mode].floating;
+    || fountainUniforms.uOn.value > 0 || THEMES[mode].floating || dragonRunning;
   if (now - lastFrame < (busy ? 1000 / 62 : 1000 / 31)) return;
   lastFrame = now;
   const dt = Math.min(clock.getDelta(), 0.05);
@@ -3709,6 +3720,7 @@ renderer.setAnimationLoop(() => {
   starUniforms.uTime.value = castleStarUniforms.uTime.value = waterUniforms.uWaterTime.value = now / 1000;
   updateFireworks(now / 1000);
   updateFountains(now / 1000, dt);
+  if (caveDragon && dragonRunning) { caveDragon.step(dt); renderer.shadowMap.needsUpdate = true; }
   waterfallUniforms.uTime.value = now / 1000;
   mistUniforms.uTime.value = now / 1000;
   if (clouds.visible) clouds.rotation.y += dt * 0.006;   // a slow drift, one turn in ~17 min
@@ -3725,6 +3737,78 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
   composer.setSize(innerWidth, innerHeight);
+  if (caveDragon) caveDragon.setViewHeight(innerHeight);
+});
+
+// ---------- The dragon of the grotto (dragon.js), on the Dragon button ----------
+// Too big to come out: a thick cloud bursts out of the grotto, and as it clears the dragon is there,
+// its body in the dark of the grotto, head and neck reaching out. It breathes long jets of fire
+// across the lawn until switched off, then blows out a cloud of smoke and is gone when it clears.
+const dragonBtn = document.getElementById('dragon');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+async function loadDragon() {
+  if (caveDragon) return caveDragon;
+  const { dragon: D } = await import('./dragon.js');
+  D.root.position.set(-178, 0, -172);   // the chest well inside the grotto (GROTTO_PATH), a little towards the waterfall so the wings clear the wall: only the neck and head come out
+  D.root.rotation.y = -Math.PI / 2;      // facing straight out of the grotto
+  D.root.scale.setScalar(7);
+  D.root.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
+  D.setViewHeight(innerHeight);
+  D.setWingLimit(0);                     // no room to spread them in the grotto
+  D.setLook(0.9);                        // head turned towards the bridge: the jet is seen side on
+  D.setHidden(true);
+  scene.add(D.root);
+  return (caveDragon = D);
+}
+function dragonLook(D) {   // a solid flame by day, the glow alone by night; smoke lit to match the scene
+  D.setFire(isNight ? { gain: 1.6, reach: 1.8, tilt: 0.2 } : { gain: 2.2, reach: 1.8, tilt: 0.2 });
+  D.setFireBody(isNight ? 0.35 : 1);
+  D.setCloudTint(THEMES[mode].snow ? 0xd4d6e8 : isNight ? 0x8a8a9e : 0xa8a6a2);   // pale over the snow, moonlit grey at night
+}
+// On / off like the fountains. On: it appears, then goes round and round its moods: looks about,
+// breathes fire towards the bridge, then towards the waterfall, lies down and sleeps a while, wakes.
+// Off: it finishes what it is doing, wakes if asleep, blows its cloud of smoke and is gone.
+let dragonOn = false;
+const until = async cond => { while (!cond()) await wait(100); };
+async function dragonCycle(D) {   // one round; returns early when switched off
+  const pause = async ms => { await wait(ms); return dragonOn; };
+  D.lookTo(-0.7, 2.5); if (!await pause(2800)) return;   // looks about
+  D.lookTo(0.9, 3);    if (!await pause(3200)) return;
+  D.fire(); await until(() => D.state === 'awake');       // towards the bridge
+  D.lookTo(-0.6, 2.2); if (!await pause(2400)) return;
+  D.fire(); await until(() => D.state === 'awake');       // towards the waterfall and the lawn
+  D.lookTo(0.2, 2);    if (!await pause(2600)) return;
+  D.lookTo(0, 2); D.sleep(); await until(() => D.state === 'sleep');
+  if (!await pause(14000)) return;                        // asleep, breathing: a long wait, to build up suspense
+  D.wake(); await until(() => D.state === 'awake');
+}
+async function dragonAppear() {
+  dragonRunning = true;
+  const D = await loadDragon();
+  D.root.visible = true;
+  dragonLook(D);
+  D.setLook(0.3);
+  D.puff();                       // the cloud bursts out...
+  await wait(1100);
+  D.setHidden(false); D.awakeNow();   // ...and hides it as it comes
+  await wait(1500);
+  while (dragonOn) await dragonCycle(D);
+  await until(() => D.state === 'awake' || D.state === 'sleep');
+  if (D.state === 'sleep') { D.wake(); await until(() => D.state === 'awake'); }
+  D.lookTo(0, 1); await wait(800);
+  D.exhale();                     // blows its own cloud
+  await wait(1300);
+  D.setHidden(true);
+  await wait(2000);
+  D.sleepNow();
+  await wait(4000);               // the last of the smoke clears
+  dragonRunning = false;
+  if (dragonOn) dragonAppear();   // switched on again meanwhile
+}
+dragonBtn.addEventListener('click', () => {
+  dragonOn = !dragonOn;
+  dragonBtn.classList.toggle('primary', dragonOn);
+  if (dragonOn && !dragonRunning) dragonAppear();
 });
 
 // ---------- Helpers ----------

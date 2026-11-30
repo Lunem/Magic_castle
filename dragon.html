@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dragon — prototype</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #050407; overflow: hidden; font-family: system-ui, sans-serif; }
+  canvas { display: block; }
+  .bar { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; gap: 10px; }
+  .bar button { font: 600 15px system-ui, sans-serif; color: #f6e3c8; background: #2a1d16cc; border: 1px solid #7a4a28;
+    border-radius: 999px; padding: 10px 18px; cursor: pointer; }
+  .bar button:disabled { opacity: 0.35; cursor: default; }
+  .hint { position: fixed; top: 14px; left: 18px; color: #a58a70; font-size: 13px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div class="hint">Prototype du dragon de la grotte · glisser pour tourner, molette pour zoomer</div>
+<div class="bar">
+  <button id="wake">Réveiller</button>
+  <button id="fire" disabled>Cracher du feu</button>
+  <button id="stand" disabled>Debout</button>
+  <button id="sleep" disabled>Rendormir</button>
+  <button id="white">Sans décor</button>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { dragon as D, rnd, jitter } from './dragon.js';
+
+// Test bench for the cave dragon (dragon.js): the dragon alone in a cave, or with no background.
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });   // alpha: the 'no background' mode shows the page through
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.35;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x050407);
+scene.fog = new THREE.FogExp2(0x07060a, 0.013);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 300);
+camera.position.set(22, 11, 30);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 4, -3);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.52;
+controls.minDistance = 6; controls.maxDistance = 80;
+
+const rockMat = new THREE.MeshStandardMaterial({ color: 0x3b3531, roughness: 1, flatShading: true });
+// ---------- the cave ----------
+function rockify(geo, amount, freq = 0.5) {
+  const P = geo.attributes.position, v = new THREE.Vector3();
+  for (let i = 0; i < P.count; i++) {
+    v.fromBufferAttribute(P, i);
+    const n = Math.sin(v.x * freq * 1.3 + Math.cos(v.z * freq)) * Math.cos(v.y * freq * 1.7 + v.x * 0.4) + Math.sin(v.z * freq * 2.3 + v.y);
+    const len = v.length() || 1;
+    v.addScaledVector(v.clone().divideScalar(len), n * amount);
+    P.setXYZ(i, v.x, v.y, v.z);
+  }
+  return jitter(geo, amount * 0.6);
+}
+const cave = new THREE.Group(); scene.add(cave);
+const shell = new THREE.Mesh(rockify(new THREE.SphereGeometry(30, 60, 26, Math.PI - 0.55, Math.PI + 1.1, 0, Math.PI / 2), 1.3, 0.35), rockMat);
+shell.material = rockMat.clone(); shell.material.side = THREE.BackSide;
+shell.scale.set(1.15, 0.7, 1); shell.position.z = -6;
+cave.add(shell);
+const floor = new THREE.Mesh(jitter(new THREE.CircleGeometry(48, 64, 0), 0.3), rockMat);
+floor.rotation.x = -Math.PI / 2; cave.add(floor);
+function boulder(r, x, y, z, sx = 1, sy = 0.6, sz = 1) {
+  const m = new THREE.Mesh(rockify(new THREE.IcosahedronGeometry(r, 2), r * 0.12, 1.6 / r), rockMat);
+  m.position.set(x, y, z); m.scale.set(sx, sy, sz); cave.add(m); return m;
+}
+boulder(2.2, 9, 0.3, 7, 1.4, 0.5, 1.1);
+boulder(2.8, -13, 0.4, 4, 1.2, 0.7, 1);
+boulder(2.4, 12.5, 0.3, -9, 1.3, 0.6, 1.2);
+boulder(1.6, -7, 0.2, 12, 1, 0.5, 1);
+boulder(1.3, 14, 0.2, 2, 1, 0.6, 1);
+boulder(3.2, -15, 0.5, -14, 1.2, 0.8, 1);
+for (let i = 0; i < 40; i++) {   // stalactites, hanging from the vault
+  const a = Math.PI + (rnd() - 0.5) * 2.8, r = 8 + rnd() * 17, len = 1.5 + rnd() * 4;
+  const x = Math.sin(a) * r, z = -6 + Math.cos(a) * r;
+  const roof = 0.7 * Math.sqrt(Math.max(0, 900 - (x / 1.15) ** 2 - (z + 6) ** 2));
+  if (roof < 8) continue;
+  const s = new THREE.Mesh(jitter(new THREE.ConeGeometry(0.3 + rnd() * 0.5, len, 6), 0.1), rockMat);
+  s.position.set(x, roof - len / 2 + 0.6, z); s.rotation.x = Math.PI;
+  cave.add(s);
+}
+
+// ---------- lights: a dark cave, a cold light from the mouth of the cave, embers glowing in the rock ----------
+scene.add(new THREE.HemisphereLight(0x7a88b0, 0x3a2a1c, 1.3));
+const key = new THREE.SpotLight(0xd8e0ff, 5000, 0, 0.5, 0.6, 2); key.position.set(14, 26, 34); key.target.position.set(0, 3, -4);
+scene.add(key, key.target);
+const rim = new THREE.PointLight(0x4a8aff, 500, 60, 2);
+const warm = new THREE.PointLight(0xffa060, 350, 60, 2); warm.position.set(-10, 6, 20); scene.add(warm); rim.position.set(-12, 14, -16); scene.add(rim);
+for (const [x, y, z] of [[-13, 0.8, -10], [12, 0.6, -13], [-7, 0.3, 13]]) {
+  const l = new THREE.PointLight(0xff5a1a, 40, 20, 2); l.position.set(x, y, z); cave.add(l);
+  const glow = new THREE.Mesh(new THREE.SphereGeometry(0.35, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff6a20 }));
+  glow.position.set(x, y - 0.2, z); glow.scale.y = 0.35; cave.add(glow);
+}
+// no background: the cave's rock is removed (its lights stay, the dragon is lit as in the cave) and
+// the page shows through, plain white
+let white = false;
+function setWhite(on) {
+  white = on;
+  for (const c of cave.children) if (!c.isLight) c.visible = !on;
+  scene.background = on ? null : new THREE.Color(0x050407);
+  renderer.setClearColor(0xffffff, 0);
+  scene.fog.density = on ? 0 : 0.013;
+  if (typeof bloom !== 'undefined') bloom.enabled = !on;   // the glow would spread over the transparent edges
+  document.body.style.background = on ? '#ffffff' : '';
+  document.getElementById('white').textContent = on ? 'Grotte' : 'Sans décor';
+  document.querySelector('.hint').style.color = on ? '#6a5a4a' : '';
+}
+
+// ---------- post: bloom for the fire and the eyes ----------
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.85, 0.55, 0.8);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// ---------- the controls ----------
+scene.add(D.root);
+const ui = { wake: document.getElementById('wake'), fire: document.getElementById('fire'), stand: document.getElementById('stand'), sleep: document.getElementById('sleep') };
+const setButtons = () => { const st = D.state; ui.wake.disabled = st !== 'sleep'; ui.fire.disabled = ui.stand.disabled = ui.sleep.disabled = st !== 'awake';
+  ui.stand.textContent = D.standing ? 'Se coucher' : 'Debout'; };
+D.onChange(setButtons);
+ui.wake.onclick = () => D.wake();
+ui.fire.onclick = () => D.fire();
+ui.sleep.onclick = () => D.sleep();
+ui.stand.onclick = () => D.stand(!D.standing);
+document.getElementById('white').onclick = () => setWhite(!white);
+setButtons();
+const step = dt => D.step(dt);
+const clock = new THREE.Clock();
+function animate() {
+  step(Math.min(clock.getDelta(), 0.05));
+  controls.update();
+  composer.render();
+  requestAnimationFrame(animate);
+}
+animate();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+  D.setViewHeight(innerHeight);
+});
+window.__dragon = { step, ui };   // for testing: run the show frame by frame
+</script>
+</body>
+</html>
