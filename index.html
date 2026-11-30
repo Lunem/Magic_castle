@@ -1932,7 +1932,7 @@ async function loadCastle() {
   }
 
   for (const p of header.parts) {
-    if (p.name === 'Base du jardinet') p.mat = 'stone';   // the little garden's terraces and stairs are stone; only "Herbe" is lawn
+    if (p.name === 'Base du jardinet') p.mat = 'rock';   // the little garden's terraces are rockwork like the rest; only "Herbe" is lawn
     const [v0, vn] = p.v, [i0, iN] = p.i;
     const pos = new Float32Array(vn * 3);
     for (let k = 0; k < vn; k++) {
