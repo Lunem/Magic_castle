@@ -918,6 +918,31 @@ const BRONZE = {
   day:   std(0x7b4a30, 0.4, 0.65),
   magic: std(0x4a2b22, 0.35, 0.6),
 };
+// Verdigris: patches of green-grey patina on the bronze, longer than wide, as where rain runs down
+// the real dome's panels. Worked out in the model (z up), so it needs no UVs.
+function patina(mat, k) {
+  mat.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vPt;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPt = position;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+        varying vec3 vPt;
+        float pH(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        float pN(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(pH(i), pH(i + vec3(1,0,0)), f.x), mix(pH(i + vec3(0,1,0)), pH(i + vec3(1,1,0)), f.x), f.y),
+                     mix(mix(pH(i + vec3(0,0,1)), pH(i + vec3(1,0,1)), f.x), mix(pH(i + vec3(0,1,1)), pH(i + vec3(1,1,1)), f.x), f.y), f.z); }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          vec3 q = vPt * vec3(0.07, 0.07, 0.018);                    // long soft streaks, running down
+          float n = pN(q) * 0.75 + pN(q * 2.3 + 5.0) * 0.25;
+          float g = smoothstep(0.42, 0.72, n) * ${k.toFixed(2)};
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.35 + vec3(0.2, 0.34, 0.28), g);   // a green-grey tinge on the bronze
+        }`)
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n        metalnessFactor *= 1.0 - 0.4 * smoothstep(0.5, 0.85, pN(vPt * vec3(0.07, 0.07, 0.018)) * 0.75 + pN(vPt * vec3(0.07, 0.07, 0.018) * 2.3 + 5.0) * 0.25);');
+  };
+  mat.customProgramCacheKey = () => 'patina' + k;
+  return mat;
+}
+patina(BRONZE.day, 0.32); patina(BRONZE.night, 0.22); patina(BRONZE.magic, 0.2);
 const isBronze = p => (p.path === 'BATIMENTS/Rotonde/Batiment/Toiture' && p.name === 'Toit')
   || (p.path === 'ROCHERS/Rochers/Entree bas' && p.name === 'Panneau entree')
   || (p.path === 'BATIMENTS/Rotonde/Batiment/Corps batiment' && p.name === 'Corps')   // the rotunda gallery's walls: bronze scales, like its dome
@@ -930,6 +955,8 @@ function dayKey(p) {
   if (p.path.endsWith('/Tour O') && n === 'jonction pointe') return 'trim';   // white, under the gilded spire
   if (p.path.endsWith('/Toiture batiment D') && n === 'corps cheminee') return 'wall';   // castle pink
   if (p.path === 'BASE/Tour A33' && n === 'corps') return 'wall';   // castle pink, not the lavender of the base
+  if (/^base tourelle( q)? (gauche|droite)( q)?$/.test(n)) return 'trim';   // the Q turrets' bases: white stone
+  if (p.path.startsWith('BASE/Tourelles Q/') && /^corps (gauche|droit)$/.test(n)) return 'wall';   // and their bodies castle pink
   if (/^feuillage/.test(n)) return 'hedge';
   if (n === 'rampe' || n === 'rampe balcon') return 'deck';   // the bridge's walkway and the landing by the gate
   if (/^rampe/.test(n)) return 'trim';
