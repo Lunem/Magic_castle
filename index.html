@@ -957,6 +957,7 @@ function dayKey(p) {
   if (p.path === 'BASE/Tour A33' && n === 'corps') return 'wall';   // castle pink, not the lavender of the base
   if (/^base tourelle( q)? (gauche|droite)( q)?$/.test(n)) return 'trim';   // the Q turrets' bases: white stone
   if (p.path.startsWith('BASE/Tourelles Q/') && /^corps (gauche|droit)$/.test(n)) return 'wall';   // and their bodies castle pink
+  if (p.path.startsWith('BASE/Tours V/') && /^(corps tourelle (gauche|droite)|corps superieur)$/.test(n)) return 'wall';   // the V towers' upper parts: castle pink
   if (/^feuillage/.test(n)) return 'hedge';
   if (n === 'rampe' || n === 'rampe balcon') return 'deck';   // the bridge's walkway and the landing by the gate
   if (/^rampe/.test(n)) return 'trim';
