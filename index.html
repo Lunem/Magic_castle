@@ -327,7 +327,7 @@ scene.add(hemi);
 const moon = new THREE.DirectionalLight(0xc6d4ff, 2.4);
 moon.position.set(-700, 1100, 500);
 moon.castShadow = true;
-moon.shadow.mapSize.set(2048, 2048);
+moon.shadow.mapSize.set(...(Math.min(innerWidth, innerHeight) < 600 ? [1024, 1024] : [2048, 2048]));   // phones: a lighter shadow map
 Object.assign(moon.shadow.camera, { left: -700, right: 700, top: 1400, bottom: -500, near: 100, far: 3500 });
 moon.shadow.bias = -0.0004;
 moon.shadow.normalBias = 1.2;
@@ -766,6 +766,8 @@ function tiledRoof(mat, kind, round) {
           float col = floor(uu);
           vec2 f = vec2(fract(uu), fract(up / RH));
           float h = rHash(vec3(col, row, 1.0)), h2 = rHash(vec3(col + 7.3, row - 2.1, 3.0));
+          // far away a slate covers less than a pixel or two: blend to its average, or it shimmers as the view moves
+          float far = smoothstep(0.3, 0.8, max(fwidth(across) / TW, fwidth(up) / RH));
           vec3 tint;
           ${kind === 'diamond' ? `
           // the motif drawn for it (334 px drawing): nested diamonds on a staggered lattice, 288 x 291 px,
@@ -778,12 +780,14 @@ function tiledRoof(mat, kind, round) {
           float d = min(abs(q1.x) + abs(q1.y), abs(q2.x) + abs(q2.y));
           const vec3 DEEP = vec3(0.45, 0.48, 0.64), TEAL = vec3(1.05, 1.6, 0.95), PALE = vec3(1.3, 1.85, 1.15);
           tint = d < 30.5 ? TEAL : d < 66.1 ? DEEP : d < 91.75 ? TEAL : d < 97.75 ? PALE : d < 113.7 ? DEEP : d < 124.7 ? TEAL : DEEP;
-          tint *= 0.94 + 0.12 * h2;` : kind === 'plain' ? `
-          tint = vec3(0.96 + 0.08 * h2);                               // one blue, barely varying` : `
-          tint = slateBlue(h) * (0.94 + 0.12 * h2);`}
+          tint = mix(tint, (TEAL + DEEP) * 0.5, smoothstep(6.0, 16.0, fwidth(d)));   // the bands blur out far away
+          tint *= 0.94 + 0.12 * mix(h2, 0.5, far);` : kind === 'plain' ? `
+          tint = vec3(0.96 + 0.08 * mix(h2, 0.5, far));                // one blue, barely varying` : `
+          tint = mix(slateBlue(h) * (0.94 + 0.12 * h2), slateBlue(0.5), far);`}
           float edge = f.y - 0.25 * (1.0 - pow(2.0 * f.x - 1.0, 2.0)); // rounded lower edge of the slate above
           float w = max(fwidth(f.y), 0.02);
           float shade = mix(0.82, 1.0, smoothstep(0.0, 0.06 + w, edge)) * mix(0.92, 1.0, smoothstep(0.0, 0.04 + w, min(f.x, 1.0 - f.x)));
+          shade = mix(shade, 0.92, far);
           diffuseColor.rgb *= tint * shade;
           float rk = atan(ax.y, ax.x) * uRidges / 6.2831853;               // gilded hips: every 1/uRidges turn, from angle 0
           gilt = vRP.z > uGoldZ || (uRidges > 0.0 && abs(rk - floor(rk + 0.5)) * 6.2831853 / uRidges * length(ax) < 0.4);
@@ -4036,12 +4040,37 @@ const clock = new THREE.Clock();
 // (water and clouds move slowly enough). Saves the GPU, and the fan, on fast screens.
 let lastInput = 0, lastFrame = 0;
 for (const ev of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'touchstart']) addEventListener(ev, () => { lastInput = performance.now(); }, { passive: true });
+// ---------- Adaptive quality: if the device can't keep up while things move, step down ----------
+// Measured on busy frames only (orbiting, shows, the dragon...). Each step lowers the resolution, then the
+// shadow map. Never steps back up within a visit: no back-and-forth.
+const QUALITY = [
+  () => {},
+  () => { setPR(Math.min(renderer.getPixelRatio(), 1.25)); },
+  () => { setPR(1); setShadowSize(1024); },
+  () => { setShadowSize(512); },
+];
+let quality = 0, perfSum = 0, perfN = 0, perfLast = 0;
+function setPR(pr) { renderer.setPixelRatio(pr); composer.setPixelRatio(pr); composer.setSize(innerWidth, innerHeight); }
+function setShadowSize(n) {
+  if (moon.shadow.mapSize.x <= n) return;
+  moon.shadow.mapSize.set(n, n); moon.shadow.map?.dispose(); moon.shadow.map = null; renderer.shadowMap.needsUpdate = true;
+}
+function measure(now, busy) {
+  const gap = now - perfLast; perfLast = now;
+  if (!busy || gap > 200 || quality >= QUALITY.length - 1) return;   // idle frames are paced at 30 fps on purpose; long gaps are tab switches
+  perfSum += gap; perfN++;
+  if (perfN < 120) return;
+  const avg = perfSum / perfN; perfSum = perfN = 0;
+  if (avg > 26) { QUALITY[++quality](); console.info(`Quality lowered to level ${quality} (${avg.toFixed(0)} ms a frame)`); }
+}
+
 renderer.setAnimationLoop(() => {
   const now = performance.now();
   const busy = now - lastInput < 2500 || animating || travel || controls.autoRotate || fireworks.visible || THEMES[mode].tales
     || fountainUniforms.uOn.value > 0 || THEMES[mode].floating || dragonRunning;
   if (now - lastFrame < (busy ? 1000 / 62 : 1000 / 31)) return;
   lastFrame = now;
+  measure(now, busy);
   const dt = Math.min(clock.getDelta(), 0.05);
   const wasAnimating = animating;
   updateExplode(dt);

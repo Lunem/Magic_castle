@@ -113,14 +113,16 @@ function skin({ metal = 0.25, rough = 0.6 } = {}) {
           vec2 f = vec2(fract(vSk.y * 4.0 + 0.5 * row), fract(vSk.x * 4.0));
           float edge = f.y - 0.4 * (1.0 - pow(2.0 * f.x - 1.0, 2.0));   // the rounded edge of the scale before, pointing downstream
           vec3 id = vec3(floor(vSk.y * 4.0 + 0.5 * row), row, 1.0);
-          float h = h3(id), h2 = h3(id + 5.3);
+          float far = smoothstep(0.3, 0.8, max(fwidth(vSk.x * 4.0), fwidth(vSk.y * 4.0)));   // scales under a pixel or two: averaged, no shimmer
+          float h = mix(h3(id), 0.4, far), h2 = mix(h3(id + 5.3), 0.5, far);
           // edge < 0: still on the scale before (lit, a little brighter towards its rim);
           // just past the rim, the shadow it casts on this one, fading out
           float shade = edge < 0.0 ? 1.0 + 0.12 * smoothstep(-0.25, 0.0, edge) : mix(0.5, 1.0, smoothstep(0.0, 0.3, edge));
+          shade = mix(shade, 0.9, far);
           vec3 scales = mix(uGreen, uBronze, smoothstep(0.45, 1.0, h)) * (0.82 + 0.3 * h2) * shade;
           // belly: broad crosswise plates, sand-coloured, with a groove between them
           float g = fract(vSk.x * 1.6);
-          float groove = smoothstep(0.0, 0.09, g) * smoothstep(1.0, 0.9, g);
+          float groove = mix(smoothstep(0.0, 0.09, g) * smoothstep(1.0, 0.9, g), 0.85, smoothstep(0.3, 0.8, fwidth(vSk.x * 1.6)));
           vec3 plates = uBelly * mix(0.6, 1.0, groove) * (0.93 + 0.14 * h3(vec3(floor(vSk.x * 1.6), 0.0, 2.0))) * mix(0.92, 1.0, smoothstep(0.0, 0.3, g));
           diffuseColor.rgb *= mix(scales, plates, smoothstep(0.3, 0.7, vBelly));
         }`)
