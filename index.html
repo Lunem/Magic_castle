@@ -4091,14 +4091,14 @@ async function loadDragonOnce() {
   // the shadow passes are ready too: its first appearance then does not stall
   const keep = D.root.position.y; D.root.position.y = -2000;
   scene.add(D.root);
-  try { await renderer.compileAsync(scene, camera); } catch (e) { renderer.compile(scene, camera); }
+  renderer.compile(scene, camera);   // (compileAsync crashes on some of these materials in three r170)
   renderer.shadowMap.needsUpdate = true; renderer.render(scene, camera);
   D.root.position.y = keep;
   D.setHidden(true);
   return (caveDragon = D);
 }
 function dragonLook(D) {   // a solid flame by day, the glow alone by night; smoke lit to match the scene
-  D.setFire(isNight ? { gain: 1.6, reach: 1.8, tilt: 0.2 } : { gain: 2.2, reach: 1.8, tilt: 0.2 });
+  D.setFire(isNight ? { gain: 1.6, reach: 1.8, tilt: 0.2 } : { gain: 1.0, reach: 1.8, tilt: 0.34 });
   D.setFireBody(isNight ? 0.35 : 1);
   D.setCloudTint(THEMES[mode].snow ? 0xd4d6e8 : isNight ? 0x8a8a9e : 0xa8a6a2);   // pale over the snow, moonlit grey at night
   D.setNeon(!!THEMES[mode].tales);   // Electro: a neon dragon breathing green lasers

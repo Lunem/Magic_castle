@@ -598,7 +598,7 @@ function updateNeck(t) {
 neckPlates.forEach(p => (p.visible = false));
 
 // ---------- fire: glowing particles from the mouth, then a little smoke ----------
-const FIRE_N = 1600;
+const FIRE_N = 2600;
 const fire = { pos: new Float32Array(FIRE_N * 3), vel: new Float32Array(FIRE_N * 3), age: new Float32Array(FIRE_N).fill(99),
   life: new Float32Array(FIRE_N), col: new Float32Array(FIRE_N * 3), size: new Float32Array(FIRE_N), next: 0 };
 const fireGeo = new THREE.BufferGeometry();
@@ -648,7 +648,7 @@ const coreMat = new THREE.ShaderMaterial({
   uniforms: { uScale: fireMat.uniforms.uScale, uWorld: fireMat.uniforms.uWorld },
   vertexShader: `attribute float size; attribute vec3 color; attribute float alpha; varying vec3 vC; varying float vA; uniform float uScale, uWorld;
     void main() { vC = color; vA = alpha; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
-      gl_PointSize = size * 0.75 * uWorld * uScale / max(-mv.z, 0.1); }`,
+      gl_PointSize = size * 0.85 * uWorld * uScale / max(-mv.z, 0.1); }`,
   fragmentShader: `varying vec3 vC; varying float vA;
     void main() { float d = length(gl_PointCoord - 0.5) * 2.0; if (d > 1.0) discard;
       gl_FragColor = vec4(vC * (1.0 - 0.35 * d), vA * smoothstep(1.0, 0.45, d)); }`,
@@ -728,7 +728,7 @@ function emitFire(n) {
   const mouth = new THREE.Vector3(0, -0.32, 1.3).applyMatrix4(head.matrix);
   for (let k = 0; k < n; k++) {
     const i = fire.next; fire.next = (fire.next + 1) % FIRE_N;
-    const sp = (13 + rnd() * 6) * fireReach, spread = 0.11;
+    const sp = (13 + rnd() * 6) * fireReach, spread = 0.2;   // a wide, thick jet
     tmpV.set(fwd.x + (rnd() - 0.5) * spread, fwd.y + (rnd() - 0.5) * spread, fwd.z + (rnd() - 0.5) * spread).normalize();
     fire.pos.set([mouth.x + (rnd() - 0.5) * 0.2, mouth.y + (rnd() - 0.5) * 0.2, mouth.z], i * 3);
     fire.vel.set([tmpV.x * sp, tmpV.y * sp, tmpV.z * sp], i * 3);
@@ -750,16 +750,17 @@ function stepParticles(dt) {
     const f = a / L, j = i * 3;
     const drag = Math.pow(0.35, dt);
     fire.vel[j] *= drag; fire.vel[j + 1] = fire.vel[j + 1] * drag + 5.5 * dt; fire.vel[j + 2] *= drag;   // slows, and rises with the heat
+    const tb = 9 * f * dt; fire.vel[j] += (rnd() - 0.5) * tb * 4; fire.vel[j + 1] += (rnd() - 0.5) * tb * 3; fire.vel[j + 2] += (rnd() - 0.5) * tb * 4;   // billows as it goes
     fire.pos[j] += fire.vel[j] * dt; fire.pos[j + 1] += fire.vel[j + 1] * dt; fire.pos[j + 2] += fire.vel[j + 2] * dt;
     if (fire.pos[j + 1] < 0.15) { fire.pos[j + 1] = 0.15; fire.vel[j + 1] = Math.abs(fire.vel[j + 1]) * 0.3; }   // spreads over the floor
-    fire.size[i] = lerp(0.35, 3.4, Math.sqrt(f));
+    fire.size[i] = lerp(1.1, 6.2, Math.sqrt(f));   // fat from the mouth, swelling as it goes
     // white-hot at the mouth, orange, then deep red as it dies
     const fade = (1 - f) * (1 - f) * 0.16 * fireGain;   // many overlap: each one faint
     const r = f < 0.12 ? 1.6 : lerp(1.4, 0.7, (f - 0.12) / 0.88), g = f < 0.12 ? 1.3 : lerp(0.6, 0.08, Math.min(1, (f - 0.12) / 0.5)), b = f < 0.12 ? 0.7 : lerp(0.15, 0.02, f);
     fire.col[j] = r * fade; fire.col[j + 1] = g * fade; fire.col[j + 2] = b * fade;
     if (fireBody > 0) {   // the solid flame: pale yellow at the mouth, orange, then a dark red as it breaks up
-      const c = f < 0.5 ? [1, lerp(0.9, 0.48, f / 0.5), lerp(0.5, 0.1, f / 0.5)] : [lerp(1, 0.42, (f - 0.5) / 0.5), lerp(0.48, 0.1, (f - 0.5) / 0.5), lerp(0.1, 0.05, (f - 0.5) / 0.5)];
-      coreCol.set(c, j); coreA[i] = fireBody * Math.pow(1 - f, 1.3) * 0.9;
+      const c = f < 0.6 ? [1, lerp(0.92, 0.6, f / 0.6), lerp(0.45, 0.08, f / 0.6)] : [1, lerp(0.6, 0.32, (f - 0.6) / 0.4), 0.06];   // bright yellow to orange, red only at the tips
+      coreCol.set(c, j); coreA[i] = fireBody * (1 - f * f * f);   // dense right to the end
     }
     if (f > 0.7 && rnd() < dt * 1.5) emitSmoke(1, new THREE.Vector3(fire.pos[j], fire.pos[j + 1], fire.pos[j + 2]), 1.6);
   }
@@ -869,7 +870,7 @@ function step(dt) {
     targetHeat = st < 1.3 ? ease(st / 1.3) : st < 4.6 ? 1 : 1 - ease((st - 4.6) / 1.2);
     if (st > 1.3 && st < 1.4 && to !== POSES.blast) goTo('blast', 0.45, now);
     if (st > 1.55 && st < 4.4) {
-      if (!neon) emitFire(Math.round(dt * 420));
+      if (!neon) emitFire(Math.round(dt * 650));
       pose.dir.x += Math.sin((st - 1.55) * 1.6) * 0.22;   // sweeps the flame from side to side
     }
     if (st > 4.4 && to === POSES.blast) { goTo('awake', 1.6, now); head.updateMatrix(); emitSmoke(14, new THREE.Vector3(0, 0, 3.6).applyMatrix4(head.matrix), 1.0); }
