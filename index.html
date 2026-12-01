@@ -98,6 +98,9 @@
   /* Desktop with a mouse: the menu hides below the screen like a dock and rises when the pointer nears the bottom */
   .dock-tab { display: none; }
   body.dock .ui { transition: transform .35s cubic-bezier(.2, .8, .3, 1), opacity .25s; }
+  /* the title and the hint hide with the dock (a clear view for screen recordings), but stay while the castle loads */
+  body.dock .top { transition: opacity .35s, transform .35s cubic-bezier(.2, .8, .3, 1); }
+  body.dock:not(.dock-open):not(.loading) .top { opacity: 0; transform: translateY(-30px); pointer-events: none; }
   body.dock:not(.dock-open) .ui { transform: translateX(-50%) translateY(110%) scale(var(--menu-scale)); opacity: 0; pointer-events: none; }
   body.dock .dock-tab { display: flex; align-items: center; justify-content: center; gap: 6px; position: fixed; left: 50%; bottom: 0;
     transform: translateX(-50%); width: 84px; height: 30px; padding-top: 2px; border-radius: 18px 18px 0 0; pointer-events: none;
@@ -2409,6 +2412,7 @@ async function loadCastle() {
 
   const loader = document.getElementById('loader');
   loader.style.opacity = 0;
+  dockReveal();
   setTimeout(() => loader.remove(), 900);
   document.getElementById('explode').disabled = false;
   document.getElementById('enter').disabled = false;
@@ -2440,7 +2444,8 @@ const STAINED_GLASS = [
       ['BATIMENTS/Rotonde/Batiment annexe H', 'Vitrail'],
       ['BATIMENTS/Rotonde/Grande tourelle/Partie haute', 'Vitraux tourelle'],
       ['BATIMENTS/Tour F/Corps batiment', 'Vitrail global'],
-     ].map(([path, name]) => ({ path, name, svg: 'textures/vitrail-losanges.svg', u: 'tile', tile: 1.6, glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 })),
+      ['DONJON/Tourelle balcon', 'Support LED', true],   // despite its name, the balcony turret's oval window, going round it
+     ].map(([path, name, round]) => ({ path, name, round, svg: 'textures/vitrail-losanges.svg', u: 'tile', tile: 3.2, glow: 1.1, dayGlow: 0, dayTint: 0x5a6476 })),   // all on the same scale
   ...[1, 2, 3, 4].map(k => ({ path: 'BATIMENTS/Rotonde/Batiment/Corps batiment', name: `Vitrail-${k}`, svg: `textures/vitrail-rotonde-${k}.svg`, u: 'h', v: 'z', glow: 0.8, dayGlow: 0, dayTint: 0x5a6476, tracery: true })),   // by day, seen from outside: dark glass reflecting the sky
 ];
 const GLASS_TEX_W = 600, GLASS_TEX_H = 1000;
@@ -2462,7 +2467,7 @@ async function applyStainedGlass() {
       tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
 
       const geo = part.mesh.geometry;
-      const uvOf = g.u === 'tile' ? tileUV(geo, g.tile) : g.u === 'h' ? windowPlaneUV(geo) : planarUV(geo.boundingBox, g.u, g.v);
+      const uvOf = g.u === 'tile' ? tileUV(geo, g.tile, g.round) : g.u === 'h' ? windowPlaneUV(geo) : planarUV(geo.boundingBox, g.u, g.v);
       if (g.u === 'tile') tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
       if (g.tracery && !part.mesh.userData.tracery) addTracery(part, geo);
       const P = geo.attributes.position.array, uv = new Float32Array(P.length / 3 * 2);
@@ -2521,8 +2526,14 @@ function windowFrame(geo) {
 // other shapes (a ring of windows round a turret, a box of glass behind a tower's openings) gets the
 // lattice along a diagonal, which runs across faces turned either way. One repeat is at most tw wide
 // and as tall as the texture's proportions say.
-function tileUV(geo, tw) {
+function tileUV(geo, tw, round = false) {
   const F = windowFrame(geo);
+  if (round) {   // glass going round a turret: the lattice follows the circumference (arc length), undistorted
+    const bb = geo.boundingBox, cx = (bb.min.x + bb.max.x) / 2, cy = (bb.min.y + bb.max.y) / 2;
+    const R = (bb.max.x - bb.min.x + bb.max.y - bb.min.y) / 4, th = tw * GLASS_TEX_H / GLASS_TEX_W;
+    const n = Math.max(1, Math.round(2 * Math.PI * R / tw));   // a whole number of diamonds round it: no seam
+    return (x, y, z) => [Math.atan2(y - cy, x - cx) / (2 * Math.PI) * n, (z - bb.min.z) / th];
+  }
   if (F.d1 * 2 < (F.u1 - F.u0) * 0.5) {   // thin: one flat pane
     const w = Math.min(tw, F.u1 - F.u0), th = w * GLASS_TEX_H / GLASS_TEX_W, uc = (F.u0 + F.u1) / 2;
     return (x, y, z) => [((x - F.cx) * F.ux + (y - F.cy) * F.uy - uc) / w + 0.5, (z - F.z0) / th];
@@ -3769,6 +3780,7 @@ function updateExplode(dt) {
 }
 
 // ---------- Desktop dock: the menu hides below the screen and rises when the pointer nears the bottom ----------
+var dockReveal = () => {};   // called once the castle has loaded
 {
   const ui = document.querySelector('.ui'), heightCtl = document.querySelector('.height'), dockMQ = matchMedia('(min-width: 721px) and (hover: hover) and (pointer: fine)');
   const ZONE = 90;   // px from the bottom edge that wake the dock
@@ -3785,7 +3797,9 @@ function updateExplode(dt) {
   ui.addEventListener('focusin', show);
   heightCtl.addEventListener('focusin', show); heightCtl.addEventListener('focusout', () => hideSoon());                      // keyboard users get the menu as soon as they tab into it
   ui.addEventListener('focusout', () => hideSoon());
-  show(); hideSoon(2500);                                    // shown briefly on arrival so people see it exists
+  show();                                                    // shown on arrival so people see it exists...
+  document.body.classList.add('loading');
+  dockReveal = () => { document.body.classList.remove('loading'); show(); hideSoon(2500); };   // ...until a moment after the castle is in
 }
 
 // ---------- Phones: the height control moves into the menu panel (no room for it beside the panel) ----------
