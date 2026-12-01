@@ -753,10 +753,15 @@ function tiledRoof(mat, kind, round) {
           vec2 t2 = vec2(-fn.y, fn.x); float tl = length(t2);
           t2 = tl > 1e-6 ? t2 / tl : vec2(1.0, 0.0);                  // across the face
           ${kind === 'diamond' ? 'const float TW = 1.2, RH = 0.9;' : 'const float TW = 3.5, RH = 2.3;'}   // one slate (model units)
-          float up = vRP.z * 1.3;                                       // roughly the distance up the slope (roofs are steep)
-          float row = floor(up / RH);
           vec2 ax = vRP.xy - uAxis;
-          float across = ${round ? 'atan(ax.y, ax.x) * max(length(ax), 0.5)' : 'dot(vRP.xy, t2)'};   // round the axis (cones), or across the face
+          ${round ? `
+          float up = vRP.z * 1.3;                                       // cones: roughly the distance up the slope (they are steep)
+          float across = atan(ax.y, ax.x) * max(length(ax), 0.5);      // round the axis` : `
+          // pitched faces: rows along the true slope, so shallow roofs are not stretched; near-flat ones: a grid in plan
+          vec3 sUp = vec3(0.0, 0.0, 1.0) - fn * fn.z; float sl = length(sUp);
+          float up = sl > 0.3 ? dot(vRP, sUp / sl) : vRP.y;
+          float across = sl > 0.3 ? dot(vRP.xy, t2) : vRP.x;`}
+          float row = floor(up / RH);
           float uu = across / TW + 0.5 * mod(row, 2.0);                 // every other row shifted half a slate
           float col = floor(uu);
           vec2 f = vec2(fract(uu), fract(up / RH));
@@ -2539,6 +2544,18 @@ function tileUV(geo, tw, round = false) {
     return (x, y, z) => [((x - F.cx) * F.ux + (y - F.cy) * F.uy - uc) / w + 0.5, (z - F.z0) / th];
   }
   const th = tw * GLASS_TEX_H / GLASS_TEX_W;
+  const bb = geo.boundingBox;
+  if (Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y) < 10) {
+    // a small window curving round a tower: laid flat across it, facing out from the castle's middle,
+    // a diamond centred on it (the lattice along a diagonal would stretch it)
+    const cx = (bb.min.x + bb.max.x) / 2, cy = (bb.min.y + bb.max.y) / 2;
+    let nx = cx + 20, ny = cy + 8; const l = Math.hypot(nx, ny); nx /= l; ny /= l;
+    const ux = -ny, uy = nx, P = geo.attributes.position;
+    let u0 = Infinity, u1 = -Infinity;
+    for (let i = 0; i < P.count; i++) { const u = (P.getX(i) - cx) * ux + (P.getY(i) - cy) * uy; u0 = Math.min(u0, u); u1 = Math.max(u1, u); }
+    const w = Math.min(tw, (u1 - u0) * 0.75), h = w * GLASS_TEX_H / GLASS_TEX_W, uc = (u0 + u1) / 2;   // at least a diamond and a half across
+    return (x, y, z) => [((x - cx) * ux + (y - cy) * uy - uc) / w + 0.5, (z - bb.min.z) / h];
+  }
   return (x, y, z) => [(x - y) * Math.SQRT1_2 / tw, z / th];
 }
 function windowPlaneUV(geo) {
