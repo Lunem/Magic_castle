@@ -1802,7 +1802,7 @@ composer.addPass(new SMAAPass(innerWidth * renderer.getPixelRatio(), innerHeight
 
 // ---------- Mode switch ----------
 const matOf = (ud, m) => ud[THEMES[m].mats ?? m];   // a theme can reuse another's materials
-let caveDragon = null, dragonRunning = false;   // the dragon of the grotto (see the Dragon button below)
+let caveDragon = null, dragonRunning = false, dragonShadowTick = 0;   // the dragon of the grotto (see the Dragon button below)
 function applyTheme(m) {
   const T = THEMES[m];
   mode = m;
@@ -4049,7 +4049,7 @@ renderer.setAnimationLoop(() => {
   starUniforms.uTime.value = castleStarUniforms.uTime.value = waterUniforms.uWaterTime.value = now / 1000;
   updateFireworks(now / 1000);
   updateFountains(now / 1000, dt);
-  if (caveDragon && dragonRunning) { caveDragon.step(dt); renderer.shadowMap.needsUpdate = true; }
+  if (caveDragon && dragonRunning) { caveDragon.step(dt); if (++dragonShadowTick % 3 === 0) renderer.shadowMap.needsUpdate = true; }   // its shadow every third frame: lighter
   waterfallUniforms.uTime.value = now / 1000;
   mistUniforms.uTime.value = now / 1000;
   if (clouds.visible) clouds.rotation.y += dt * 0.006;   // a slow drift, one turn in ~17 min
@@ -4075,7 +4075,9 @@ addEventListener('resize', () => {
 // across the lawn until switched off, then blows out a cloud of smoke and is gone when it clears.
 const dragonBtn = document.getElementById('dragon');
 const wait = ms => new Promise(r => setTimeout(r, ms));
-async function loadDragon() {
+let dragonLoading = null;
+function loadDragon() { return dragonLoading ??= loadDragonOnce(); }   // one load, however many callers
+async function loadDragonOnce() {
   if (caveDragon) return caveDragon;
   const { dragon: D } = await import('./dragon.js');
   D.root.position.set(-178, 0, -172);   // the chest well inside the grotto (GROTTO_PATH), a little towards the waterfall so the wings clear the wall: only the neck and head come out
@@ -4085,8 +4087,13 @@ async function loadDragon() {
   D.setViewHeight(innerHeight);
   D.setWingLimit(0);                     // no room to spread them in the grotto
   D.setLook(0.9);                        // head turned towards the bridge: the jet is seen side on
+  // build its shaders now, in the background, and render it once out of sight (under the ground) so
+  // the shadow passes are ready too: its first appearance then does not stall
+  const keep = D.root.position.y; D.root.position.y = -2000;
   scene.add(D.root);
-  renderer.compile(scene, camera);   // build its shaders now, not on the first frame it shows
+  try { await renderer.compileAsync(scene, camera); } catch (e) { renderer.compile(scene, camera); }
+  renderer.shadowMap.needsUpdate = true; renderer.render(scene, camera);
+  D.root.position.y = keep;
   D.setHidden(true);
   return (caveDragon = D);
 }

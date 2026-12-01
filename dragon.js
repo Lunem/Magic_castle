@@ -666,16 +666,29 @@ cloudGeo.setAttribute('position', new THREE.BufferAttribute(cloud.pos, 3));
 cloudGeo.setAttribute('size', new THREE.BufferAttribute(cloud.size, 1));
 cloudGeo.setAttribute('alpha', new THREE.BufferAttribute(cloud.alpha, 1));
 cloudGeo.setAttribute('shade', new THREE.BufferAttribute(cloud.shade, 1));
+// a lumpy, wispy puff (soft blobs bunched together), so the smoke reads as vapour, not grey balls
+const puffTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  for (let i = 0; i < 12; i++) {
+    const a = rnd() * Math.PI * 2, d = rnd() * 32, x = 64 + Math.cos(a) * d, y = 64 + Math.sin(a) * d, r = 16 + rnd() * 26;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(255,255,255,0.5)'); gr.addColorStop(0.55, 'rgba(255,255,255,0.22)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  }
+  return new THREE.CanvasTexture(c);
+})();
 const cloudMat = new THREE.ShaderMaterial({
-  uniforms: { uScale: fireMat.uniforms.uScale, uWorld: fireMat.uniforms.uWorld, uTint: { value: new THREE.Color(0.66, 0.64, 0.62) } },
-  vertexShader: `attribute float size, alpha, shade; varying float vA, vS; uniform float uScale, uWorld;
-    void main() { vA = alpha; vS = shade; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
+  uniforms: { uScale: fireMat.uniforms.uScale, uWorld: fireMat.uniforms.uWorld, uTint: { value: new THREE.Color(0.66, 0.64, 0.62) }, tPuff: { value: puffTex } },
+  vertexShader: `attribute float size, alpha, shade; varying float vA, vS, vR; uniform float uScale, uWorld;
+    void main() { vA = alpha; vS = shade; vR = shade * 37.0; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
       gl_PointSize = size * uWorld * uScale / max(-mv.z, 0.1); }`,
-  fragmentShader: `varying float vA, vS; uniform vec3 uTint;
-    void main() { vec2 q = gl_PointCoord - 0.5; float d = length(q) * 2.0; if (d > 1.0) discard;
+  fragmentShader: `varying float vA, vS, vR; uniform vec3 uTint; uniform sampler2D tPuff;
+    void main() { vec2 q = gl_PointCoord - 0.5; float c = cos(vR), s = sin(vR);
+      vec2 r = vec2(c * q.x - s * q.y, s * q.x + c * q.y) + 0.5;   // each puff turned its own way
+      float a = texture2D(tPuff, r).a; if (a < 0.01) discard;
       float lit = 0.8 + 0.35 * (0.5 - q.y);   // lighter on top
-      float soft = (1.0 - d * d); soft *= soft;   // very soft edges: many faint puffs build a vapour
-      gl_FragColor = vec4(uTint * vS * lit, vA * soft); }`,
+      gl_FragColor = vec4(uTint * vS * lit, vA * a); }`,
   depthWrite: false, transparent: true,
 });
 const cloudPts = new THREE.Points(cloudGeo, cloudMat); cloudPts.frustumCulled = false; cloudPts.renderOrder = 3; dragon.add(cloudPts);
@@ -685,7 +698,7 @@ function emitCloud(n, where, dir, speed, spread, life = 5) {
     cloud.pos.set([where.x + (rnd() - 0.5) * spread, where.y + (rnd() - 0.5) * spread * 0.7, where.z + (rnd() - 0.5) * spread], i * 3);
     const v = new THREE.Vector3(dir.x + (rnd() - 0.5) * 0.9, dir.y + (rnd() - 0.3) * 0.7, dir.z + (rnd() - 0.5) * 0.9).normalize().multiplyScalar(speed * (0.5 + rnd()));
     cloud.vel.set(v.toArray(), i * 3);
-    cloud.age[i] = 0; cloud.life[i] = life * (0.8 + rnd() * 0.6); cloud.shade[i] = 0.85 + rnd() * 0.25; cloud.grow[i] = 3.5 + rnd() * 4;
+    cloud.age[i] = 0; cloud.life[i] = life * (0.8 + rnd() * 0.6); cloud.shade[i] = 0.85 + rnd() * 0.25; cloud.grow[i] = 7 + rnd() * 7;   // big puffs
   }
 }
 function stepClouds(dt) {
@@ -698,7 +711,7 @@ function stepClouds(dt) {
     cloud.vel[j] *= drag; cloud.vel[j + 1] = cloud.vel[j + 1] * drag + 0.9 * dt; cloud.vel[j + 2] *= drag;   // bursts out, slows, drifts up
     cloud.pos[j] += cloud.vel[j] * dt; cloud.pos[j + 1] = Math.max(cloud.pos[j + 1] + cloud.vel[j + 1] * dt, 0.5); cloud.pos[j + 2] += cloud.vel[j + 2] * dt;
     cloud.size[i] = cloud.grow[i] * (0.45 + 1.6 * Math.sqrt(f));   // keeps swelling as it thins
-    cloud.alpha[i] = Math.min(1, f / 0.1) * (1 - smoothstepJS(0.25, 1, f)) * 0.42;   // each puff faint, together they cover; slow to clear
+    cloud.alpha[i] = Math.min(1, f / 0.1) * (1 - smoothstepJS(0.25, 1, f)) * 0.9;   // each puff faint, together they cover; slow to clear
   }
   for (const a of ['position', 'size', 'alpha', 'shade']) cloudGeo.attributes[a].needsUpdate = true;
   return any;
@@ -865,7 +878,7 @@ function step(dt) {
   if (state === 'exhaling') {   // a long breath of thick smoke from the open mouth
     if (st < 1.8) { head.updateMatrix();
       const m = new THREE.Vector3(0, -0.3, 3.2).applyMatrix4(head.matrix), d = new THREE.Vector3(0, -0.15, 1).applyQuaternion(head.quaternion);
-      emitCloud(Math.round(dt * 220), m, d, 8, 1.4, 7); }
+      emitCloud(Math.round(dt * 70), m, d, 8, 1.4, 7); }
     if (st > 1.9 && to === POSES.blast) goTo('awake', 1.2, now);
     if (st > 3.2) start('awake');
   }
@@ -923,7 +936,7 @@ const api = {
   lookTo(x, seconds = 2) { lookTarget = x; lookRate = 3 / seconds; },   // the same, slowly
   setCloudTint(c) { cloudMat.uniforms.uTint.value.set(c); },
   // a cloud bursting out in front of the chest (in the dragon's own space, so it follows its scale)
-  puff(n = 520) { emitCloud(n, new THREE.Vector3(0, 3.2, 3.5), new THREE.Vector3(0, 0.25, 1), 10, 4.5, 6.5); },
+  puff(n = 170) { emitCloud(n, new THREE.Vector3(0, 3.2, 3.5), new THREE.Vector3(0, 0.25, 1), 10, 4.5, 6.5); },
   exhale() { if (state === 'awake') { start('exhaling'); goTo('blast', 0.5, now); } },
   setHidden(h) {   // hides the body, keeps the fire and smoke; showing it again restores what was shown before
     for (const c of dragon.children) {
