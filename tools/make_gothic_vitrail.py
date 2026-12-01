@@ -11,6 +11,7 @@ Usage: python3 tools/make_gothic_vitrail.py   ->  textures/vitrail-rotonde-1.svg
 import math, random
 
 W, H = 370.0, 491.0                 # same aspect as the window (37 x 49.1)
+LEAD_W = 2.93                       # lead lines of the rotunda windows (as drawn by hand on window 2)
 LEAD = '#1d1426'
 STONE = '#cbbfb6'
 FRAME = 13.0                        # stone frame round the arch
@@ -25,7 +26,7 @@ def arch_path(x0, x1, y_spring, apex_y, bottom):
     return (f'M{x0:.1f},{bottom:.1f} L{x0:.1f},{y_spring:.1f} A{r:.1f},{r:.1f} 0 0 1 {xc:.1f},{apex_y:.1f} '
             f'A{r:.1f},{r:.1f} 0 0 1 {x1:.1f},{y_spring:.1f} L{x1:.1f},{bottom:.1f} Z')
 
-def bricks(rng, x0, y0, x1, y1, palette, bw=26.0, bh=14.0):
+def bricks(rng, x0, y0, x1, y1, palette, bw=43.0, bh=23.15):   # brick size as on window 2
     out = []
     y, row = y0, 0
     while y < y1:
@@ -38,7 +39,7 @@ def bricks(rng, x0, y0, x1, y1, palette, bw=26.0, bh=14.0):
 
 def floor(rng, x0, y0, x1, y1):
     cols = ['#e9a7c8', '#f3c6dc', '#c98fd0', '#f7e0ea', '#dba0e0']
-    out, s = [], 22.0
+    out, s = [], 28.3   # tile size as on window 2
     j = 0
     y = y0
     while y < y1 + s:
@@ -206,10 +207,10 @@ def window(variant, seed):
            '<stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>',
            '</defs>']
     out.append(f'<path d="{arch_path(0, W, ARCH_H, 0, H)}" fill="{STONE}"/>')
-    g = [f'<g clip-path="url(#inner)" stroke="{LEAD}" stroke-width="1.6" stroke-linejoin="round">']
+    g = [f'<g clip-path="url(#inner)" stroke="{LEAD}" stroke-width="{LEAD_W}" stroke-linejoin="round">']
     g += bricks(rng, 0, 0, W, floor_y, variant['bricks'])
     g += floor(rng, 0, floor_y, W, bottom)
-    g.append(f'<path d="M0,{floor_y} L{W},{floor_y}" stroke="{LEAD}" stroke-width="3"/>')
+    g.append(f'<path d="M0,{floor_y} L{W},{floor_y}" stroke="{LEAD}" stroke-width="{LEAD_W * 2:.2f}"/>')
     # banners: in each side lancet, and a slim one in each top spandrel
     cols, kind = variant['banners']
     for cx in (MULL_X[0] / 2 + m / 2, (W + MULL_X[1]) / 2 - m / 2):
@@ -223,7 +224,7 @@ def window(variant, seed):
     g.append('</g>')
     out += g
     # the central lancet: its motif and sparkles
-    c = [f'<g clip-path="url(#central)" stroke="{LEAD}" stroke-width="1.6" stroke-linejoin="round">']
+    c = [f'<g clip-path="url(#central)" stroke="{LEAD}" stroke-width="{LEAD_W}" stroke-linejoin="round">']
     Z = ZONES[variant['index']]
     if Z == 'panes':   # rectangular panes, each one leaded, with a sheen
         for x0, y0, x1, y1, col in panes(rng):
@@ -237,7 +238,7 @@ def window(variant, seed):
     c.append('</g>')
     out += c
     # lead cames along the tracery (the stone itself is built in relief by the page)
-    lead = f'fill="none" stroke="{LEAD}" stroke-width="4" stroke-linejoin="round"'
+    lead = f'fill="none" stroke="{LEAD}" stroke-width="{LEAD_W * 2:.2f}" stroke-linejoin="round"'
     out.append(f'<path d="{arch_path(MULL_X[0], MULL_X[1], FORK_Y, APEX_Y, bottom)}" {lead}/>')
     out.append(f'<path d="{arch_path(SIDE_X[0], MULL_X[0], FORK_Y, SIDE_APEX_Y, bottom)}" {lead}/>')
     out.append(f'<path d="{arch_path(MULL_X[1], SIDE_X[1], FORK_Y, SIDE_APEX_Y, bottom)}" {lead}/>')
@@ -245,7 +246,7 @@ def window(variant, seed):
     tx, ty = TREFOIL
     for k, col in enumerate(variant['trefoil']):
         a = -math.pi / 2 + k * 2 * math.pi / 3
-        out.append(f'<circle cx="{tx + 7.5 * math.cos(a):.1f}" cy="{ty + 7.5 * math.sin(a):.1f}" r="6.5" fill="{col}" stroke="{LEAD}" stroke-width="1.6"/>')
+        out.append(f'<circle cx="{tx + 7.5 * math.cos(a):.1f}" cy="{ty + 7.5 * math.sin(a):.1f}" r="6.5" fill="{col}" stroke="{LEAD}" stroke-width="{LEAD_W}"/>')
     out.append('</svg>')
     return '\n'.join(out)
 
@@ -609,6 +610,7 @@ def vitrail_e(seed=41):
 if __name__ == '__main__':
     for i, v in enumerate(VARIANTS, 1):
         v['index'] = i - 1
+        if i == 2: continue   # window 2 is drawn by hand in Figma: keep it
         fn = f'textures/vitrail-rotonde-{i}.svg'
         open(fn, 'w').write(window(v, 100 + i))
         print(fn)
