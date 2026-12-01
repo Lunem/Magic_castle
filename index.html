@@ -293,7 +293,8 @@ addEventListener('unhandledrejection', ev => showError(ev.reason));
 
 // ---------- Renderer, scene, camera ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, Math.min(innerWidth, innerHeight) < 600 ? 2 : 1.5));   // 1.5x is plenty with multisampling on a big screen; phones get 2x, their screens are small
+const LITE = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 600;   // phones and tablets: a lighter load
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));   // 1.5x is plenty with multisampling and SMAA, phones included
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
@@ -328,7 +329,7 @@ scene.add(hemi);
 const moon = new THREE.DirectionalLight(0xc6d4ff, 2.4);
 moon.position.set(-700, 1100, 500);
 moon.castShadow = true;
-moon.shadow.mapSize.set(...(Math.min(innerWidth, innerHeight) < 600 ? [1024, 1024] : [2048, 2048]));   // phones: a lighter shadow map
+moon.shadow.mapSize.set(...(LITE ? [1024, 1024] : [2048, 2048]));   // phones: a lighter shadow map
 Object.assign(moon.shadow.camera, { left: -700, right: 700, top: 1400, bottom: -500, near: 100, far: 3500 });
 moon.shadow.bias = -0.0004;
 moon.shadow.normalBias = 1.2;
@@ -4043,7 +4044,7 @@ labelsBtn.addEventListener('click', () => {
 const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
 let lastPick = 0, hovered = null, pointer = null;
 const highlight = new THREE.Color(0x8f86ff);
-renderer.domElement.addEventListener('pointermove', e => { pointer = e; });
+renderer.domElement.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') pointer = e; });   // names on hover: a mouse only (on a touch screen each drag would cast rays at every part)
 renderer.domElement.addEventListener('pointerleave', () => { pointer = null; setHover(null); });
 
 function pick(now) {
@@ -4118,7 +4119,7 @@ function measure(now, busy) {
   const gap = now - perfLast; perfLast = now;
   if (!busy || gap > 200 || quality >= QUALITY.length - 1) return;   // idle frames are paced at 30 fps on purpose; long gaps are tab switches
   perfSum += gap; perfN++;
-  if (perfN < 120) return;
+  if (perfN < 50) return;   // ~1 s: a slow device is helped quickly
   const avg = perfSum / perfN; perfSum = perfN = 0;
   if (avg > 26) { QUALITY[++quality](); console.info(`Quality lowered to level ${quality} (${avg.toFixed(0)} ms a frame)`); }
 }
@@ -4138,7 +4139,7 @@ renderer.setAnimationLoop(() => {
   starUniforms.uTime.value = castleStarUniforms.uTime.value = waterUniforms.uWaterTime.value = now / 1000;
   updateFireworks(now / 1000);
   updateFountains(now / 1000, dt);
-  if (caveDragon && dragonRunning) { caveDragon.step(dt); if (++dragonShadowTick % 3 === 0) renderer.shadowMap.needsUpdate = true; }   // its shadow every third frame: lighter
+  if (caveDragon && dragonRunning) { caveDragon.step(dt); if (!LITE && ++dragonShadowTick % 3 === 0) renderer.shadowMap.needsUpdate = true; }   // its shadow every third frame: lighter
   waterfallUniforms.uTime.value = now / 1000;
   mistUniforms.uTime.value = now / 1000;
   if (clouds.visible) clouds.rotation.y += dt * 0.006;   // a slow drift, one turn in ~17 min
@@ -4172,7 +4173,8 @@ async function loadDragonOnce() {
   D.root.position.set(-178, 0, -172);   // the chest well inside the grotto (GROTTO_PATH), a little towards the waterfall so the wings clear the wall: only the neck and head come out
   D.root.rotation.y = -Math.PI / 2;      // facing straight out of the grotto
   D.root.scale.setScalar(7);
-  D.root.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
+  D.root.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = !LITE; });   // phones: no shadow of its own, so the shadow map is not redrawn while it moves
+  D.setLite(LITE);
   D.setViewHeight(innerHeight);
   D.setWingLimit(0);                     // no room to spread them in the grotto
   D.setLook(0.9);                        // head turned towards the bridge: the jet is seen side on

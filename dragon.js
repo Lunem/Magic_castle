@@ -537,7 +537,9 @@ for (const [x, z] of [[0.21, 3.2], [-0.21, 3.2], [0.27, 2.5], [-0.27, 2.5], [0.3
   const t = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.2, 5), toothMat);
   t.position.set(x, 0.14, z); jaw.add(t);
 }
-const mouthLight = new THREE.PointLight(0xff6a20, 0, 18, 2); mouthLight.position.set(0, -0.9, 6.0); head.add(mouthLight);   // out in front of the snout, not on the teeth
+// out in front of the snout, not on the teeth. A child of the root, not of the head (placed from the head each
+// frame): hiding the body must not take a light out of the scene, which would recompile every material in it
+const mouthLight = new THREE.PointLight(0xff6a20, 0, 18, 2), MOUTH_AT = new THREE.Vector3(0, -0.9, 6.0); dragon.add(mouthLight);
 
 // ---------- poses: where the head is and which way it looks; the neck follows ----------
 const NECK_BASE = new THREE.Vector3(0, 0.4, -1.7), NECK_OUT = new THREE.Vector3(0, 0.22, 1).normalize();   // as wide as the chest, in line with the body, then it rises   // base: on the front of the trunk, above the spine
@@ -721,7 +723,7 @@ function stepClouds(dt) {
 const smoothstepJS = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 const tmpV = new THREE.Vector3(), tmpQ = new THREE.Quaternion();
-let fireGain = 1, fireReach = 1, wingMax = 1, fireTilt = 0, fireBody = 0, lookSide = 0, lookTarget = 0, lookRate = 1;   // brighter, longer, flatter flames; wings kept in (no room)
+let lite = 1, fireGain = 1, fireReach = 1, wingMax = 1, fireTilt = 0, fireBody = 0, lookSide = 0, lookTarget = 0, lookRate = 1;   // brighter, longer, flatter flames; wings kept in (no room)
 function emitFire(n) {
   // from the back of the throat, along the middle of the open mouth (half way between the two jaws);
   // the head is a child of the root, so its own matrix gives the dragon's space
@@ -757,7 +759,7 @@ function stepParticles(dt) {
     if (fire.pos[j + 1] < 0.15) { fire.pos[j + 1] = 0.15; fire.vel[j + 1] = Math.abs(fire.vel[j + 1]) * 0.3; }   // spreads over the floor
     fire.size[i] = lerp(1.1, 6.2, Math.sqrt(f));   // fat from the mouth, swelling as it goes
     // white-hot at the mouth, orange, then deep red as it dies
-    const fade = (1 - f) * (1 - f) * 0.16 * fireGain;   // many overlap: each one faint
+    const fade = (1 - f) * (1 - f) * 0.16 * fireGain / Math.sqrt(lite);   // many overlap: each one faint
     const r = f < 0.12 ? 1.6 : lerp(1.4, 0.7, (f - 0.12) / 0.88), g = f < 0.12 ? 1.3 : lerp(0.6, 0.08, Math.min(1, (f - 0.12) / 0.5)), b = f < 0.12 ? 0.7 : lerp(0.15, 0.02, f);
     fire.col[j] = r * fade; fire.col[j + 1] = g * fade; fire.col[j + 2] = b * fade;
     if (fireBody > 0) {   // the solid flame: pale yellow at the mouth, orange, then a dark red as it breaks up
@@ -872,7 +874,7 @@ function step(dt) {
     targetHeat = st < 1.3 ? ease(st / 1.3) : st < 4.6 ? 1 : 1 - ease((st - 4.6) / 1.2);
     if (st > 1.3 && st < 1.4 && to !== POSES.blast) goTo('blast', 0.45, now);
     if (st > 1.55 && st < 4.4) {
-      if (!neon) emitFire(Math.round(dt * 650));
+      if (!neon) emitFire(Math.round(dt * 650 * lite));
       pose.dir.x += Math.sin((st - 1.55) * 1.6) * 0.22;   // sweeps the flame from side to side
     }
     if (st > 4.4 && to === POSES.blast) { goTo('awake', 1.6, now); head.updateMatrix(); emitSmoke(14, new THREE.Vector3(0, 0, 3.6).applyMatrix4(head.matrix), 1.0); }
@@ -881,7 +883,7 @@ function step(dt) {
   if (state === 'exhaling') {   // a long breath of thick smoke from the open mouth
     if (st < 1.8) { head.updateMatrix();
       const m = new THREE.Vector3(0, -0.3, 3.2).applyMatrix4(head.matrix), d = new THREE.Vector3(0, -0.15, 1).applyQuaternion(head.quaternion);
-      emitCloud(Math.round(dt * 70), m, d, 8, 1.4, 7); }
+      emitCloud(Math.round(dt * 70 * lite), m, d, 8, 1.4, 7); }
     if (st > 1.9 && to === POSES.blast) goTo('awake', 1.2, now);
     if (st > 3.2) start('awake');
   }
@@ -906,6 +908,7 @@ function step(dt) {
   stepLasers(neon && blasting, now);
   mouthLight.intensity = (heat.value * 25 + (blasting ? 110 + flick.value * 50 : 0)) * s * s;
   mouthLight.distance = 18 * s;
+  head.updateMatrix(); mouthLight.position.copy(MOUTH_AT).applyMatrix4(head.matrix);
 
   stand += (standTarget - stand) * (1 - Math.pow(0.25, dt));
   // wings: folded asleep, half open awake (more when standing), wide open for the fire
@@ -937,13 +940,16 @@ const api = {
   setFireBody(k) { fireBody = k; },          // 0: glow only (dark scenes) .. 1: a solid flame (daylight)
   setLook(x) { lookSide = lookTarget = x; },  // turns head and neck to its right (+) or left (-) while awake
   lookTo(x, seconds = 2) { lookTarget = x; lookRate = 3 / seconds; },   // the same, slowly
+  // light devices (phones): fewer fire and smoke particles (each a little brighter), and no firelight on
+  // the scene around it (a light costs on every pixel of every lit material). Call it before the first render.
+  setLite(on) { lite = on ? 0.5 : 1; if (on) mouthLight.removeFromParent(); else if (!mouthLight.parent) dragon.add(mouthLight); },
   setCloudTint(c) { cloudMat.uniforms.uTint.value.set(c); },
   // a cloud bursting out in front of the chest (in the dragon's own space, so it follows its scale)
-  puff(n = 170) { emitCloud(n, new THREE.Vector3(0, 3.2, 3.5), new THREE.Vector3(0, 0.25, 1), 10, 4.5, 6.5); },
+  puff(n = 170) { emitCloud(Math.round(n * lite), new THREE.Vector3(0, 3.2, 3.5), new THREE.Vector3(0, 0.25, 1), 10, 4.5, 6.5); },
   exhale() { if (state === 'awake') { start('exhaling'); goTo('blast', 0.5, now); } },
   setHidden(h) {   // hides the body, keeps the fire and smoke; showing it again restores what was shown before
     for (const c of dragon.children) {
-      if (c === cloudPts || c === smokePts || c === firePts || c === corePts) continue;
+      if (c === cloudPts || c === smokePts || c === firePts || c === corePts || c === mouthLight) continue;
       if (h) { if (c.userData.shown === undefined) c.userData.shown = c.visible; c.visible = false; }
       else if (c.userData.shown !== undefined) { c.visible = c.userData.shown; delete c.userData.shown; }
     }
