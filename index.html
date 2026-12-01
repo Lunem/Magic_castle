@@ -250,6 +250,7 @@
     <button id="explode" disabled>Explode</button>
     <button id="enter" disabled title="Travel through the castle">Enter</button>
     <button id="spin">Spin</button>
+    <button id="fly" title="A fairy's flight round the castle, from its foot to the top">Fly</button>
     <button id="fountains" title="Water jets in the moat, on each side of the bridge">Fountains</button>
     <button id="dragon" title="The dragon of the grotto">Dragon</button>
     <button id="labels" class="primary" title="Highlight parts and show their names on hover">Labels</button>
@@ -759,8 +760,10 @@ function tiledRoof(mat, kind, round) {
           float across = atan(ax.y, ax.x) * max(length(ax), 0.5);      // round the axis` : `
           // pitched faces: rows along the true slope, so shallow roofs are not stretched; near-flat ones: a grid in plan
           vec3 sUp = vec3(0.0, 0.0, 1.0) - fn * fn.z; float sl = length(sUp);
+          ${kind === 'diamond' ? `
+          float up = sl > 0.3 ? vRP.z * 1.3 : vRP.y, across = sl > 0.3 ? dot(vRP.xy, t2) : vRP.x;   // building E's motif: one continuous lattice over the slopes; the flat top seen from above` : `
           float up = sl > 0.3 ? dot(vRP, sUp / sl) : vRP.y;
-          float across = sl > 0.3 ? dot(vRP.xy, t2) : vRP.x;`}
+          float across = sl > 0.3 ? dot(vRP.xy, t2) : vRP.x;`}`}
           float row = floor(up / RH);
           float uu = across / TW + 0.5 * mod(row, 2.0);                 // every other row shifted half a slate
           float col = floor(uu);
@@ -3883,6 +3886,7 @@ renderer.domElement.addEventListener('pointerdown', () => setMenu(false));
 // ---------- Spin toggle ----------
 const spinBtn = document.getElementById('spin');
 spinBtn.addEventListener('click', () => {
+  if (typeof stopFly === 'function') stopFly();
   controls.autoRotate = !controls.autoRotate;
   spinBtn.classList.toggle('primary', controls.autoRotate);
 });
@@ -3917,7 +3921,62 @@ const TRAVEL_LOOK = [[-210, 0, -44], [-100, 0, -48], [10, 0, -48], [120, 0, -48]
 const enterBtn = document.getElementById('enter');
 let travel = null;
 
+// ---------- Fly: a fast flight round the castle, spiralling from its foot to the top and back down ----------
+// Like a drone or a fairy: swooping, banking a little, always looking at the castle. High up it circles
+// the keep (the spire is off the middle). Starts from where the view is (blended over the first moments)
+// and hands the view back to the orbit controls when stopped.
+let fly = null;
+const flyBtn = document.getElementById('fly');
+function startFly() {
+  if (travel) stopTravel();
+  controls.autoRotate = false; spinBtn.classList.remove('primary');
+  const box = new THREE.Box3();
+  for (const p of parts) if (p.mesh.visible) box.expandByObject(p.mesh);
+  const c = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+  const keep = new THREE.Box3();
+  for (const p of parts) if (p.layerName === 'DONJON') keep.expandByObject(p.mesh);
+  const k = keep.isEmpty() ? c : keep.getCenter(new THREE.Vector3());
+  const a0 = Math.atan2(camera.position.z - c.z, camera.position.x - c.x);
+  fly = { t: 0, c, k, R: Math.max(size.x, size.z) * 0.62, y0: box.min.y, H: size.y, a0,
+          fromPos: camera.position.clone(), fromLook: controls.target.clone(), look: controls.target.clone() };
+  controls.enabled = false;
+  camera.near = 2; camera.updateProjectionMatrix();
+  flyBtn.classList.add('primary');   // lit while flying, like Spin
+  setHover(null);
+}
+function stopFly() {
+  if (!fly) return;
+  controls.target.copy(fly.look);
+  fly = null;
+  controls.enabled = true;
+  camera.near = 5; camera.updateProjectionMatrix();
+  flyBtn.classList.remove('primary');
+}
+const FLY_T = 26;   // one climb and descent
+function spiralAt(F, ts) {
+  const u = (ts % FLY_T) / FLY_T;
+  const climb = 0.5 - 0.5 * Math.cos(u * Math.PI * 2);        // 0 at the foot, 1 at the top, back to 0
+  const a = F.a0 + ts * 0.55 + 0.25 * Math.sin(ts * 0.9);     // round and round, speeding up and easing off
+  const r = F.R * (1.25 - 0.5 * climb) * (1 + 0.08 * Math.sin(ts * 1.7));   // closer in near the spires
+  const y = F.y0 + F.H * (0.06 + 0.98 * climb) + Math.sin(ts * 2.3) * F.H * 0.02;   // a little bob, like wings
+  const ax = F.c.x + (F.k.x - F.c.x) * climb, az = F.c.z + (F.k.z - F.c.z) * climb;   // circle the keep near the top
+  return { pos: new THREE.Vector3(ax + Math.cos(a) * r, y, az + Math.sin(a) * r),
+           look: new THREE.Vector3(ax, F.y0 + F.H * (0.1 + 0.85 * climb), az), a, r, y };
+}
+function updateFly(dt) {
+  const F = fly; F.t += dt;
+  const { pos, look } = spiralAt(F, F.t);
+  const k = Math.min(F.t / 2.5, 1), e = k * k * (3 - 2 * k);   // the first moments: glide in from the current view
+  camera.position.copy(F.fromPos).lerp(pos, e);
+  F.look.copy(F.fromLook).lerp(look, e);
+  camera.up.set(Math.sin(F.t * 0.55) * 0.08 * e, 1, 0).normalize();   // a slight bank into the turn
+  camera.lookAt(F.look);
+  camera.up.set(0, 1, 0);
+}
+flyBtn.addEventListener('click', () => fly ? stopFly() : startFly());
+
 function startTravel() {
+  stopFly();
   // Put the castle back together and stop spinning first
   if (exploded || animating) {
     exploded = animating = false; animT = 0;
@@ -4067,7 +4126,7 @@ function measure(now, busy) {
 renderer.setAnimationLoop(() => {
   const now = performance.now();
   const busy = now - lastInput < 2500 || animating || travel || controls.autoRotate || fireworks.visible || THEMES[mode].tales
-    || fountainUniforms.uOn.value > 0 || THEMES[mode].floating || dragonRunning;
+    || fountainUniforms.uOn.value > 0 || THEMES[mode].floating || dragonRunning || fly;
   if (now - lastFrame < (busy ? 1000 / 62 : 1000 / 31)) return;
   lastFrame = now;
   measure(now, busy);
@@ -4087,7 +4146,7 @@ renderer.setAnimationLoop(() => {
   updateTales(now / 1000, dt);
   updateXmas(now / 1000);
   if (THEMES[mode].floating) castle.position.y = castleBaseY + 40 + Math.sin(now / 2600) * 14;   // drifting in the void
-  if (travel) updateTravel(dt); else controls.update();
+  if (travel) updateTravel(dt); else if (fly) updateFly(dt); else controls.update();
   composer.render();
 });
 
