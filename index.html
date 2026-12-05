@@ -294,6 +294,13 @@ addEventListener('unhandledrejection', ev => showError(ev.reason));
 // ---------- Renderer, scene, camera ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 const LITE = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 600;   // phones and tablets: a lighter load
+// Hash for the procedural textures (rock, foliage, paving, water...). The classic fract(sin(x) * 43758) breaks down
+// on phone GPUs, whose sin is imprecise for large x: the noise turns into blocks and the stones shimmer.
+// Phones get a hash without sin (Dave Hoskins); computers keep the original, so their look does not change.
+const HASH2 = LITE ? '{ vec3 q3 = fract(vec3(p.xyx) * 0.1031); q3 += dot(q3, q3.yzx + 33.33); return fract((q3.x + q3.y) * q3.z); }'
+                   : '{ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }';
+const HASH3 = LITE ? '{ vec3 q3 = fract(p * 0.1031); q3 += dot(q3, q3.zyx + 31.32); return fract((q3.x + q3.y) * q3.z); }'
+                   : '{ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }';
 renderer.setPixelRatio(Math.min(devicePixelRatio, LITE ? 2 : 1.5));   // 1.5x is plenty with multisampling on a big screen; phones get 2x, below that their stones shimmer
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -443,7 +450,7 @@ function lawnify(mat, amount = 1) {
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vLP;
-        float lHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float lHash(vec2 p) ${HASH2}
         float lNoise(vec2 p) {
           vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           return mix(mix(lHash(i), lHash(i + vec2(1, 0)), f.x), mix(lHash(i + vec2(0, 1)), lHash(i + vec2(1, 1)), f.x), f.y);
@@ -479,7 +486,7 @@ function leafify(mat) {
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vLP; float leafH;
-        float fHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        float fHash(vec3 p) ${HASH3}
         float fNoise(vec3 p) {
           vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           return mix(mix(mix(fHash(i), fHash(i + vec3(1, 0, 0)), f.x), mix(fHash(i + vec3(0, 1, 0)), fHash(i + vec3(1, 1, 0)), f.x), f.y),
@@ -521,7 +528,7 @@ function stonify(mat) {
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vLP; varying vec3 vRW; float rockH;
-        float rHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        float rHash(vec3 p) ${HASH3}
         float rNoise(vec3 p) {
           vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           return mix(mix(mix(rHash(i), rHash(i + vec3(1, 0, 0)), f.x), mix(rHash(i + vec3(0, 1, 0)), rHash(i + vec3(1, 1, 0)), f.x), f.y),
@@ -616,7 +623,7 @@ function pave(mat) {
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vLP; uniform sampler2D uRose; uniform vec3 uRoseAt; uniform float uRoseTurn, uRoseOpacity; float paveH;
-        float pHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
+        float pHash(vec2 p) ${HASH2}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         {
           vec3 fc = cross(dFdx(vLP), dFdy(vLP)); vec3 fn = fc / max(length(fc), 1e-12);
@@ -685,7 +692,7 @@ function leaded(mat, glow) {
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vLP;
-        float gHashL(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
+        float gHashL(vec2 p) ${HASH2}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         {
           vec3 fc = cross(dFdx(vLP), dFdy(vLP)); vec3 fn = fc / max(length(fc), 1e-12);
@@ -736,7 +743,7 @@ function tiledRoof(mat, kind, round) {
         #define uGoldZ vRoof.z
         #define uRidges vRoof.w
         bool gilt;
-        float rHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        float rHash(vec3 p) ${HASH3}
         float rNoise(vec3 p) {   // smooth value noise
           vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           return mix(mix(mix(rHash(i), rHash(i + vec3(1,0,0)), f.x), mix(rHash(i + vec3(0,1,0)), rHash(i + vec3(1,1,0)), f.x), f.y),
@@ -883,7 +890,7 @@ function ashlar(mat) {
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
         varying vec3 vAP;
         uniform vec3 uAshTint;
-        float aH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
+        float aH(vec2 p) ${HASH2}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         {
           vec3 fc = cross(dFdx(vAP), dFdy(vAP)); float fl = length(fc);
@@ -934,7 +941,7 @@ function patina(mat, k) {
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPt = position;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
         varying vec3 vPt;
-        float pH(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        float pH(vec3 p) ${HASH3}
         float pN(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           return mix(mix(mix(pH(i), pH(i + vec3(1,0,0)), f.x), mix(pH(i + vec3(0,1,0)), pH(i + vec3(1,1,0)), f.x), f.y),
                      mix(mix(pH(i + vec3(0,0,1)), pH(i + vec3(1,0,1)), f.x), mix(pH(i + vec3(0,1,1)), pH(i + vec3(1,1,1)), f.x), f.y), f.z); }`)
@@ -1107,7 +1114,7 @@ moatMat.onBeforeCompile = sh => {
       uniform sampler2D uMoat; uniform vec4 uMoatBox; uniform float uWaterTime, uAlpha, uFrozen;
       uniform vec3 uShallow, uDeep, uFoam, uSkyCol;
       float moatFoam; vec3 moatN;
-      float mHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float mHash(vec2 p) ${HASH2}
       float mNoise(vec2 p) {
         vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(mHash(i), mHash(i + vec2(1, 0)), f.x), mix(mHash(i + vec2(0, 1)), mHash(i + vec2(1, 1)), f.x), f.y);
@@ -1203,7 +1210,7 @@ ground.material.onBeforeCompile = sh => {
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <common>', `#include <common>
       varying vec3 vGW; uniform sampler2D uMoat; uniform vec4 uMoatBox; uniform float uHole, uLawn; uniform vec2 uPath[${GROTTO_PATH.length}];
-      float gHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float gHash(vec2 p) ${HASH2}
       float gNoise(vec2 p) {
         vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(gHash(i), gHash(i + vec2(1, 0)), f.x), mix(gHash(i + vec2(0, 1)), gHash(i + vec2(1, 1)), f.x), f.y);
@@ -1726,7 +1733,7 @@ function addWaterfall(center, baseY) {
     vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: `
       uniform float uTime, uFrozen; uniform vec3 uTint; varying vec2 vUv;
-      float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float h(vec2 p) ${HASH2}
       float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
       void main() {
