@@ -665,12 +665,16 @@ function pave(mat) {
             float fv = fract(q.y / (2.0 * S));
             vec2 sid = vec2(lo, row);
             // some stones are split across the row into two smaller ones
-            if (pHash(sid + 9.1) > 0.6) { sid.y += step(0.5, fv) * 0.5; fv = fract(fv * 2.0); }
-            float jw = 0.05;
-            float joint = smoothstep(0.0, jw * S / ((hi - lo) * S), min(fu, 1.0 - fu)) * smoothstep(0.0, 0.06, min(fv, 1.0 - fv));
-            joint = mix(joint, 0.85, smoothstep(0.1, 0.35, length(fwidth(q / S))));   // far away: an even tone, not flickering lines
+            float rh = 2.0 * S;                                   // row height (halved where a stone is split)
+            if (pHash(sid + 9.1) > 0.6) { sid.y += step(0.5, fv) * 0.5; fv = fract(fv * 2.0); rh = S; }
+            // Joints drawn by their distance in model units, each edge blurred over at least a pixel: thinner than
+            // a pixel they no longer break into dashes; further still they melt into an even tone.
+            float px = length(fwidth(q));                         // model units per pixel
+            float du = min(fu, 1.0 - fu) * (hi - lo) * S, dv = min(fv, 1.0 - fv) * rh;
+            float joint = smoothstep(0.0, 0.16 + px, du) * smoothstep(0.0, 0.06 * rh + px, dv);
+            joint = mix(joint, 0.85, smoothstep(0.16, 0.6, px));   // far away: an even tone, not flickering lines
             float shade = pHash(sid + 3.3);
-            float grain = pHash(floor(q * 3.0) + sid);
+            float grain = mix(pHash(floor(q * 3.0) + sid), 0.5, smoothstep(0.1, 0.3, px * 3.0));   // a third of a unit: fades once under a pixel
             vec3 stone = mix(vec3(0.2, 0.21, 0.2), vec3(0.34, 0.35, 0.33), shade) * (0.92 + 0.16 * grain);
             stone = mix(stone, stone * vec3(1.06, 1.0, 0.92), step(0.85, pHash(sid + 5.7)) * 0.6);   // the odd warmer stone
             vec3 pv = mix(vec3(0.12, 0.12, 0.12), stone, joint);
@@ -1005,7 +1009,8 @@ function dayKey(p) {
   if (/faitage|drapeau|chouette|sphere|cloche|^pointe|jonction pointe|^ornement/.test(n) || n === 'toiture octogonale') return 'gold';   // the octagonal turret (M): a metal roof in gold leaf, like Tour O's spire
   if (/arbre|branche|^tronc/.test(n)) return 'tree';
   if (/^muraille/.test(n)) return layer === 'BASE' ? 'base' : 'wall';
-  if (/colombage|porte|pont levis|charpente|escalier bois|medaillon/.test(n)) return 'timber';
+  if (n === 'medaillon porte') return 'trim';   // the medallion over the gate: white stone
+  if (/colombage|porte|pont levis|charpente|escalier bois/.test(n)) return 'timber';
   if (/encadrement|garde corps/.test(n)) return 'trim';
   if (/vitra|vitres/.test(n)) return 'glass';
   if (/chemin|brique/.test(n)) return 'brick';
@@ -2433,7 +2438,8 @@ async function loadCastle() {
   for (const p of header.parts) {
     if (p.name === 'Support' && p.path === 'BASE/Plateforme') continue;   // left out: it blocks the view through some windows
     if (p.name === 'Toiture octogonale') p.mat = 'stone';   // gold, not slates: by night too, as Tour O's spire
-    if (p.name === 'Base du jardinet') p.mat = 'rock';   // the little garden's terraces are rockwork like the rest; only "Herbe" is lawn
+    if (p.name === 'Base du jardinet') p.mat = 'rock';
+    if (p.name === 'Medaillon porte') p.mat = 'stone';   // white stone by night too, not timber   // the little garden's terraces are rockwork like the rest; only "Herbe" is lawn
     const [v0, vn] = p.v, [i0, iN] = p.i;
     const pos = new Float32Array(vn * 3);
     for (let k = 0; k < vn; k++) {
