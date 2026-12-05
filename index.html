@@ -4194,6 +4194,7 @@ if (new URLSearchParams(location.search).has('debug')) {
     + 'background:rgba(0,0,0,.75);color:#cfe;font:11px/1.35 ui-monospace,monospace;white-space:pre-wrap;max-width:calc(100vw - 16px);pointer-events:none;user-select:text';
   document.body.append(box);
   const fixed = [
+    `page published: ${new Date(document.lastModified).toLocaleString()}`,   // tells whether the browser has the latest version
     `GPU: ${ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)}`,
     `WebGL2: ${renderer.capabilities.isWebGL2 !== false} · shader precision: ${renderer.capabilities.precision}`,
     `highp: ${hp.precision} bits · mediump: ${mp.precision} bits`,
