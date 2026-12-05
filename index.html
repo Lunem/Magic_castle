@@ -550,6 +550,9 @@ function stonify(mat) {
           vec2 wq = q.xy + vec2(rNoise(q * 0.02), rNoise(q * 0.02 + 7.0)) * 18.0   // wobbly, uneven columns
                   + vec2(0.18, 0.1) * q.z;                                          // leaning, not plumb
           vec2 cq = wq / 21.0, cc = floor(cq), cf = fract(cq);
+          // pixel footprints first, before the loop below (after branches and loops, some GPUs get them wrong)
+          float zq = q.z + (rNoise(q * 0.04) - 0.5) * 14.0;                      // height, breaks not quite level
+          float fcq = length(fwidth(cq)), fzq = fwidth(zq), px = length(fwidth(q));
           float d1 = 9.0, d2 = 9.0; vec2 id = cc, p1 = vec2(0.0), p2 = vec2(0.0);
           for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
             vec2 g = vec2(float(x), float(y));
@@ -557,18 +560,18 @@ function stonify(mat) {
             float dd = length(g + o - cf);
             if (dd < d1) { d2 = d1; p2 = p1; d1 = dd; p1 = g + o; id = cc + g; } else if (dd < d2) { d2 = dd; p2 = g + o; }
           }
-          float jfade = 1.0 - smoothstep(0.04, 0.16, length(fwidth(cq)));    // joints thinner than a pixel fade out (no shimmer)
+          float jfade = 1.0 - smoothstep(0.04, 0.16, fcq);    // joints thinner than a pixel fade out (no shimmer)
           float vJoint = (1.0 - smoothstep(0.02, 0.07, d2 - d1)) * jfade;  // vertical joints between columns
           // each column breaks into blocks of its own height, offset from its neighbours
           float bh = 40.0 + 70.0 * rHash(vec3(id, 3.0));
-          float zz = (q.z + (rNoise(q * 0.04) - 0.5) * 14.0) / bh + rHash(vec3(id, 4.0));   // breaks not quite level
+          float zz = zq / bh + rHash(vec3(id, 4.0));
           float blk = floor(zz), bf = fract(zz);
-          float hJoint = (1.0 - smoothstep(0.0, 0.025, min(bf, 1.0 - bf))) * (1.0 - smoothstep(0.02, 0.08, fwidth(zz)));   // horizontal breaks
+          float hJoint = (1.0 - smoothstep(0.0, 0.025, min(bf, 1.0 - bf))) * (1.0 - smoothstep(0.02, 0.08, fzq / bh));   // horizontal breaks
           vec3 bid = vec3(id, blk);
           float shade = rHash(bid + 5.0);
           // a slight tilt per block: the light catches each slab differently
           vec2 tilt = vec2(rHash(bid + 6.0), rHash(bid + 7.0)) - 0.5;
-          float px = length(fwidth(q));   // model units per pixel: finer detail than that fades to its average (no shimmer)
+          // px: model units per pixel; finer detail than that fades to its average (no shimmer)
           float grain = mix(rNoise(q * 1.3), 0.5, smoothstep(0.2, 0.5, px * 1.3)) * 0.6
                       + mix(rNoise(q * 3.1), 0.5, smoothstep(0.2, 0.5, px * 3.1)) * 0.4;
           // The relief's slope, worked out here rather than from screen derivatives: GPUs take those per 2×2 pixel
@@ -583,7 +586,7 @@ function stonify(mat) {
           }
           {   // horizontal breaks: the bevel follows the distance to the nearest break
             float m = min(bf, 1.0 - bf), t = clamp(m / 0.025, 0.0, 1.0);
-            float fade = 1.0 - smoothstep(0.02, 0.08, fwidth(zz));
+            float fade = 1.0 - smoothstep(0.02, 0.08, fzq / bh);
             rockG.z += 0.28 * fade * 6.0 * t * (1.0 - t) / 0.025 * (bf < 0.5 ? 1.0 : -1.0) / bh;
           }
           vec3 c = diffuseColor.rgb * (0.8 + 0.3 * shade) * (0.9 + 0.2 * grain);
@@ -651,6 +654,19 @@ function pave(mat) {
           vec3 fc = cross(dFdx(vLP), dFdy(vLP)); vec3 fn = fc / max(length(fc), 1e-12);
           float top = smoothstep(0.55, 0.8, abs(fn.z));          // model z is up
           paveH = 0.0;
+          // Everything that compares a pixel with its neighbours (fwidth, a texture's sharpness) is done here, before
+          // any branch or loop: after the stone search below, whose loops stop at different points from one pixel to
+          // the next, phone GPUs (Adreno) return garbage for it, and the joints came out as random dashes.
+          float px = length(fwidth(vLP.xy));                      // model units per pixel
+          vec2 ruv;
+          {   // the compass rose (textures/compass-rose.svg) laid into the paving at the foot of the ramp
+            vec2 rp = vLP.xy - uRoseAt.xy;                        // model: +x towards the gate
+            float cs = cos(uRoseTurn), sn = sin(uRoseTurn);
+            rp = vec2(cs * rp.x - sn * rp.y, sn * rp.x + cs * rp.y);   // turned on the paving
+            ruv = vec2(0.5 - rp.y / (2.0 * uRoseAt.z), 0.5 - rp.x / (2.0 * uRoseAt.z));   // drawing's top = the gate
+          }
+          vec4 rose = texture2D(uRose, clamp(ruv, 0.0, 1.0));
+          rose.a *= step(0.0, ruv.x) * step(ruv.x, 1.0) * step(0.0, ruv.y) * step(ruv.y, 1.0);   // only on the rose's square
           if (top > 0.0) {
             const float S = 3.2;                                  // half a stone: lengths are 1 to 4 of these
             vec2 q = vLP.yx;                                      // rows across the bridge (it runs along model x)
@@ -669,7 +685,6 @@ function pave(mat) {
             if (pHash(sid + 9.1) > 0.6) { sid.y += step(0.5, fv) * 0.5; fv = fract(fv * 2.0); rh = S; }
             // Joints drawn by their distance in model units, each edge blurred over at least a pixel: thinner than
             // a pixel they no longer break into dashes; further still they melt into an even tone.
-            float px = length(fwidth(q));                         // model units per pixel
             float du = min(fu, 1.0 - fu) * (hi - lo) * S, dv = min(fv, 1.0 - fv) * rh;
             float joint = smoothstep(0.0, 0.16 + px, du) * smoothstep(0.0, 0.06 * rh + px, dv);
             joint = mix(joint, 0.85, smoothstep(0.16, 0.6, px));   // far away: an even tone, not flickering lines
@@ -679,17 +694,8 @@ function pave(mat) {
             stone = mix(stone, stone * vec3(1.06, 1.0, 0.92), step(0.85, pHash(sid + 5.7)) * 0.6);   // the odd warmer stone
             vec3 pv = mix(vec3(0.12, 0.12, 0.12), stone, joint);
             // (no step in height from one stone to the next: GPUs take derivatives per 2×2 pixel block, the steps came out as dotted lines)
-            {   // the compass rose (textures/compass-rose.svg) laid into the paving at the foot of the ramp
-              vec2 rp = vLP.xy - uRoseAt.xy;                          // model: +x towards the gate
-              float cs = cos(uRoseTurn), sn = sin(uRoseTurn);
-              rp = vec2(cs * rp.x - sn * rp.y, sn * rp.x + cs * rp.y);   // turned on the paving
-              vec2 ruv = vec2(0.5 - rp.y / (2.0 * uRoseAt.z), 0.5 - rp.x / (2.0 * uRoseAt.z));   // drawing's top = the gate
-              if (all(greaterThan(ruv, vec2(0.0))) && all(lessThan(ruv, vec2(1.0)))) {
-                vec4 rose = texture2D(uRose, ruv);
-                pv = mix(pv, rose.rgb * (0.95 + 0.1 * grain) * mix(0.75, 1.0, joint), rose.a * uRoseOpacity);   // paving joints show through
-                paveH += rose.a * 0.6;   // the inlay stands a little proud
-              }
-            }
+            pv = mix(pv, rose.rgb * (0.95 + 0.1 * grain) * mix(0.75, 1.0, joint), rose.a * uRoseOpacity);   // the rose: paving joints show through
+            paveH += rose.a * 0.6;   // the inlay stands a little proud
             diffuseColor.rgb = mix(diffuseColor.rgb, pv, top);
           }
         }`)
