@@ -4149,6 +4149,30 @@ function measure(now, busy) {
   if (avg > 26) { QUALITY[++quality](); console.info(`Quality lowered to level ${quality} (${avg.toFixed(0)} ms a frame)`); }
 }
 
+// ---------- Diagnostics: add ?debug to the address to see what the device really does ----------
+if (new URLSearchParams(location.search).has('debug')) {
+  const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const hp = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT), mp = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.MEDIUM_FLOAT);
+  const box = Object.assign(document.createElement('pre'), { id: 'debug' });
+  box.style.cssText = 'position:fixed;left:8px;top:calc(8px + env(safe-area-inset-top));z-index:20;margin:0;padding:8px 10px;border-radius:8px;'
+    + 'background:rgba(0,0,0,.75);color:#cfe;font:11px/1.35 ui-monospace,monospace;white-space:pre-wrap;max-width:calc(100vw - 16px);pointer-events:none;user-select:text';
+  document.body.append(box);
+  const fixed = [
+    `GPU: ${ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)}`,
+    `WebGL2: ${renderer.capabilities.isWebGL2 !== false} · shader precision: ${renderer.capabilities.precision}`,
+    `highp: ${hp.precision} bits · mediump: ${mp.precision} bits`,
+    `MSAA: ${gl.getParameter(gl.SAMPLES)} on screen · max ${gl.getParameter(gl.MAX_SAMPLES)}`,
+    `LITE: ${LITE} · screen ${innerWidth}×${innerHeight} · devicePixelRatio ${devicePixelRatio}`,
+  ].join('\n');
+  let frames = 0, t0 = performance.now();
+  setInterval(() => {
+    const now = performance.now(), fps = frames * 1000 / (now - t0); frames = 0; t0 = now;
+    const db = renderer.getDrawingBufferSize(new THREE.Vector2());
+    box.textContent = `${fixed}\nrender ${renderer.getPixelRatio()}x = ${db.x}×${db.y} · quality level ${quality}\n${fps.toFixed(0)} fps · shadow ${moon.shadow.mapSize.x}`;
+  }, 1000);
+  const count = () => { frames++; requestAnimationFrame(count); }; requestAnimationFrame(count);
+}
+
 renderer.setAnimationLoop(() => {
   const now = performance.now();
   const busy = now - lastInput < 2500 || animating || travel || controls.autoRotate || fireworks.visible || THEMES[mode].tales
