@@ -686,13 +686,13 @@ function pave(mat) {
             // Joints drawn by their distance in model units, each edge blurred over at least a pixel: thinner than
             // a pixel they no longer break into dashes; further still they melt into an even tone.
             float du = min(fu, 1.0 - fu) * (hi - lo) * S, dv = min(fv, 1.0 - fv) * rh;
-            float joint = smoothstep(0.0, 0.16 + px, du) * smoothstep(0.0, 0.06 * rh + px, dv);
-            joint = mix(joint, 0.85, smoothstep(0.16, 0.6, px));   // far away: an even tone, not flickering lines
+            float joint = smoothstep(0.0, 0.16 + 1.5 * px, du) * smoothstep(0.0, 0.06 * rh + 1.5 * px, dv);
+            joint = mix(joint, 0.85, smoothstep(0.08, 0.35, px));   // from about a pixel wide: an even tone, not flickering lines
             float shade = pHash(sid + 3.3);
             float grain = mix(pHash(floor(q * 3.0) + sid), 0.5, smoothstep(0.1, 0.3, px * 3.0));   // a third of a unit: fades once under a pixel
             vec3 stone = mix(vec3(0.2, 0.21, 0.2), vec3(0.34, 0.35, 0.33), shade) * (0.92 + 0.16 * grain);
             stone = mix(stone, stone * vec3(1.06, 1.0, 0.92), step(0.85, pHash(sid + 5.7)) * 0.6);   // the odd warmer stone
-            vec3 pv = mix(vec3(0.12, 0.12, 0.12), stone, joint);
+            vec3 pv = mix(stone * 0.55, stone, joint);            // joints: the stone in shadow, not a black outline
             // (no step in height from one stone to the next: GPUs take derivatives per 2×2 pixel block, the steps came out as dotted lines)
             pv = mix(pv, rose.rgb * (0.95 + 0.1 * grain) * mix(0.75, 1.0, joint), rose.a * uRoseOpacity);   // the rose: paving joints show through
             paveH += rose.a * 0.6;   // the inlay stands a little proud
