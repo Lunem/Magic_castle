@@ -667,22 +667,27 @@ function pave(mat) {
           }
           vec4 rose = texture2D(uRose, clamp(ruv, 0.0, 1.0));
           rose.a *= step(0.0, ruv.x) * step(ruv.x, 1.0) * step(0.0, ruv.y) * step(ruv.y, 1.0);   // only on the rose's square
-          if (top > 0.0) {
+          {   // computed everywhere (no branch), applied on the top faces only
             const float S = 3.2;                                  // half a stone: lengths are 1 to 4 of these
             vec2 q = vLP.yx;                                      // rows across the bridge (it runs along model x)
             float row = floor(q.y / (2.0 * S));
             float u = q.x / S + pHash(vec2(row, 1.0)) * 7.0;    // each row shifted
             float cell = floor(u);
             // a stone ends where a cell boundary is "open": find the open boundaries on each side
-            float lo = cell, hi = cell + 1.0;
-            for (int k = 0; k < 3; k++) { if (pHash(vec2(lo, row + 0.5)) > 0.45) break; lo -= 1.0; }
-            for (int k = 0; k < 3; k++) { if (pHash(vec2(hi, row + 0.5)) > 0.45) break; hi += 1.0; }
+            // (worked out without loops or ifs: phone GPU compilers (Adreno) got the loops with a break wrong
+            // for some 2×2 pixel blocks, and the joints came out dotted)
+            float rv = row + 0.5;
+            float c0 = step(0.45, pHash(vec2(cell, rv))), c1 = step(0.45, pHash(vec2(cell - 1.0, rv))), c2 = step(0.45, pHash(vec2(cell - 2.0, rv)));
+            float n1 = step(0.45, pHash(vec2(cell + 1.0, rv))), n2 = step(0.45, pHash(vec2(cell + 2.0, rv))), n3 = step(0.45, pHash(vec2(cell + 3.0, rv)));
+            float lo = cell - (1.0 - c0) * (1.0 + (1.0 - c1) * (1.0 + (1.0 - c2)));   // up to 3 cells back
+            float hi = cell + 1.0 + (1.0 - n1) * (1.0 + (1.0 - n2) * (1.0 + (1.0 - n3)));   // up to 3 cells on
             float fu = (u - lo) / (hi - lo);
             float fv = fract(q.y / (2.0 * S));
             vec2 sid = vec2(lo, row);
             // some stones are split across the row into two smaller ones
             float rh = 2.0 * S;                                   // row height (halved where a stone is split)
-            if (pHash(sid + 9.1) > 0.6) { sid.y += step(0.5, fv) * 0.5; fv = fract(fv * 2.0); rh = S; }
+            float split = step(0.6, pHash(sid + 9.1));
+            sid.y += split * step(0.5, fv) * 0.5; fv = mix(fv, fract(fv * 2.0), split); rh = mix(rh, S, split);
             // Joints drawn by their distance in model units, each edge blurred over at least a pixel: thinner than
             // a pixel they no longer break into dashes; further still they melt into an even tone.
             float du = min(fu, 1.0 - fu) * (hi - lo) * S, dv = min(fv, 1.0 - fv) * rh;
@@ -695,7 +700,7 @@ function pave(mat) {
             vec3 pv = mix(stone * 0.55, stone, joint);            // joints: the stone in shadow, not a black outline
             // (no step in height from one stone to the next: GPUs take derivatives per 2×2 pixel block, the steps came out as dotted lines)
             pv = mix(pv, rose.rgb * (0.95 + 0.1 * grain) * mix(0.75, 1.0, joint), rose.a * uRoseOpacity);   // the rose: paving joints show through
-            paveH += rose.a * 0.6;   // the inlay stands a little proud
+            paveH += rose.a * 0.6 * top;   // the inlay stands a little proud
             diffuseColor.rgb = mix(diffuseColor.rgb, pv, top);
           }
         }`)
