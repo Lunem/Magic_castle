@@ -531,10 +531,12 @@ function stonify(mat) {
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vLP;')
       .replace('#include <common>', '#include <common>\nvarying vec3 vRW;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLP = position;\nvRW = (modelMatrix * vec4(position, 1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vNm0, vNm1, vNm2;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLP = position;\nvRW = (modelMatrix * vec4(position, 1.0)).xyz;\nvNm0 = normalMatrix[0]; vNm1 = normalMatrix[1]; vNm2 = normalMatrix[2];');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vLP; varying vec3 vRW; float rockH;
+        varying vec3 vLP; varying vec3 vRW; varying vec3 vNm0, vNm1, vNm2;
+        vec3 rockG;   // slope of the relief, model space (see the bump below)
         float rHash(vec3 p) ${HASH3}
         float rNoise(vec3 p) {
           vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -548,12 +550,12 @@ function stonify(mat) {
           vec2 wq = q.xy + vec2(rNoise(q * 0.02), rNoise(q * 0.02 + 7.0)) * 18.0   // wobbly, uneven columns
                   + vec2(0.18, 0.1) * q.z;                                          // leaning, not plumb
           vec2 cq = wq / 21.0, cc = floor(cq), cf = fract(cq);
-          float d1 = 9.0, d2 = 9.0; vec2 id = cc;
+          float d1 = 9.0, d2 = 9.0; vec2 id = cc, p1 = vec2(0.0), p2 = vec2(0.0);
           for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
             vec2 g = vec2(float(x), float(y));
             vec2 o = vec2(rHash(vec3(cc + g, 1.0)), rHash(vec3(cc + g, 2.0))) * 0.8 + 0.1;
             float dd = length(g + o - cf);
-            if (dd < d1) { d2 = d1; d1 = dd; id = cc + g; } else if (dd < d2) d2 = dd;
+            if (dd < d1) { d2 = d1; p2 = p1; d1 = dd; p1 = g + o; id = cc + g; } else if (dd < d2) { d2 = dd; p2 = g + o; }
           }
           float jfade = 1.0 - smoothstep(0.04, 0.16, length(fwidth(cq)));    // joints thinner than a pixel fade out (no shimmer)
           float vJoint = (1.0 - smoothstep(0.02, 0.07, d2 - d1)) * jfade;  // vertical joints between columns
@@ -569,10 +571,21 @@ function stonify(mat) {
           float px = length(fwidth(q));   // model units per pixel: finer detail than that fades to its average (no shimmer)
           float grain = mix(rNoise(q * 1.3), 0.5, smoothstep(0.2, 0.5, px * 1.3)) * 0.6
                       + mix(rNoise(q * 3.1), 0.5, smoothstep(0.2, 0.5, px * 3.1)) * 0.4;
-          // phones (Adreno and others) take derivatives per 2×2 pixel block: a bump with sharp steps (joints, each block's
-          // own tilt) turns into dotted lines there. They keep only the smooth grain in relief; the joints stay dark.
-          rockH = ${LITE ? 'grain * 0.1' : `dot(q.xy, tilt) * 0.03 + (q.z * (rHash(bid + 8.0) - 0.5)) * 0.015 + grain * 0.1
-                  - (vJoint + hJoint * 0.8) * 0.35`};
+          // The relief's slope, worked out here rather than from screen derivatives: GPUs take those per 2×2 pixel
+          // block (phones, Apple chips...), so sharp steps (joints, each block's own tilt) came out as dotted lines.
+          // Height = each block's tilt - the bevel of the joints; the fine grain is in the colour only.
+          rockG = vec3(tilt * 0.03, (rHash(bid + 8.0) - 0.5) * 0.015);
+          {   // vertical joints: the bevel follows d2 - d1, whose slope points from the nearer feature towards the further one
+            float t = clamp((d2 - d1 - 0.02) / 0.05, 0.0, 1.0);
+            vec2 de = (cf - p2) / max(d2, 1e-4) - (cf - p1) / max(d1, 1e-4);          // slope of d2 - d1, per cell unit
+            float k = 0.35 * jfade * 6.0 * t * (1.0 - t) / 0.05 / 21.0;               // height = -0.35 vJoint; 21 model units a cell
+            rockG += k * vec3(de, dot(de, vec2(0.18, 0.1)));                          // the columns lean (see wq)
+          }
+          {   // horizontal breaks: the bevel follows the distance to the nearest break
+            float m = min(bf, 1.0 - bf), t = clamp(m / 0.025, 0.0, 1.0);
+            float fade = 1.0 - smoothstep(0.02, 0.08, fwidth(zz));
+            rockG.z += 0.28 * fade * 6.0 * t * (1.0 - t) / 0.025 * (bf < 0.5 ? 1.0 : -1.0) / bh;
+          }
           vec3 c = diffuseColor.rgb * (0.8 + 0.3 * shade) * (0.9 + 0.2 * grain);
           c *= 1.0 - 0.28 * max(vJoint, hJoint * 0.8);
           {   // inside the grotto the rock is in deep shade
@@ -592,15 +605,9 @@ function stonify(mat) {
         }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         {
-          vec3 dpx = dFdx(-vViewPosition), dpy = dFdy(-vViewPosition);
-          float dhx = dFdx(rockH), dhy = dFdy(rockH);
-          // each block has its own tilt, so rockH jumps where two blocks meet: capped, the jump no longer
-          // lights up as a dotted line along the joints (a slope of at most 1, model units)
-          float lx = length(dFdx(vLP)), ly = length(dFdy(vLP));
-          dhx = clamp(dhx, -lx, lx); dhy = clamp(dhy, -ly, ly);
-          vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx);
-          float det = dot(dpx, r1);
-          vec3 nb = abs(det) * normal - sign(det) * (dhx * r1 + dhy * r2) * 2.5; if (dot(nb, nb) > 1e-24) normal = normalize(nb);
+          vec3 g = mat3(vNm0, vNm1, vNm2) * rockG;                 // to view space (a slope turns like a normal)
+          vec3 nb = normal - (g - dot(g, normal) * normal) * 2.5;  // tilt the normal along the slope, in the surface's plane
+          if (dot(nb, nb) > 1e-12) normal = normalize(nb);
         }`);
   };
   mat.customProgramCacheKey = () => 'rock';
@@ -667,7 +674,7 @@ function pave(mat) {
             vec3 stone = mix(vec3(0.2, 0.21, 0.2), vec3(0.34, 0.35, 0.33), shade) * (0.92 + 0.16 * grain);
             stone = mix(stone, stone * vec3(1.06, 1.0, 0.92), step(0.85, pHash(sid + 5.7)) * 0.6);   // the odd warmer stone
             vec3 pv = mix(vec3(0.12, 0.12, 0.12), stone, joint);
-            paveH = ${LITE ? '0.0' : 'shade * 0.12'};   // each stone a touch higher or lower (joints are left flat: they'd sparkle); phones: flat, the steps would turn into dotted lines
+            // (no step in height from one stone to the next: GPUs take derivatives per 2×2 pixel block, the steps came out as dotted lines)
             {   // the compass rose (textures/compass-rose.svg) laid into the paving at the foot of the ramp
               vec2 rp = vLP.xy - uRoseAt.xy;                          // model: +x towards the gate
               float cs = cos(uRoseTurn), sn = sin(uRoseTurn);
@@ -1513,6 +1520,20 @@ function makeLantern() {
   add(new THREE.ConeGeometry(0.4, 2, 4), lanternIron, 0, 38.6, 0);
   g.rotation.x = Math.PI / 2;   // built y-up; the model is z-up
   return g;
+}
+// The stone bridge's balcony ends in a notch (x -284.8 to -275.8, its top 16 mm below the deck) where the
+// kit's drawbridge would rest; on screen that left a gap between the bridge and the drawbridge. A slab at deck
+// height fills it, added to the balcony's own geometry so it takes its materials, paving and explode.
+function fillBridgeJoint(geo) {
+  const [x0, x1, y0, y1, z0, z1] = [-285.0, -275.75, -41.7, 40.6, -93.4, -77.6];
+  const box = [x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1];
+  const quads = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [3, 0, 4, 7]];   // bottom, top, sides (outward)
+  const old = geo.getAttribute('position').array, n = old.length / 3, oi = geo.getIndex().array;
+  const pos = new Float32Array(old.length + box.length); pos.set(old); pos.set(box, old.length);
+  const idx = new Uint32Array(oi.length + 36); idx.set(oi);
+  quads.forEach(([a, b, c, d], k) => idx.set([a, b, c, a, c, d].map(v => v + n), oi.length + k * 6));
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
 }
 function addBridgeLanterns() {
   const rails = parts.filter(p => p.mesh.userData.path === "BASE/Rampe d'acces" && /^Main courante balcon/.test(p.mesh.userData.name));
@@ -2424,6 +2445,7 @@ async function loadCastle() {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setIndex(new THREE.BufferAttribute(idx.slice(i0, i0 + iN), 1));
+    if (p.name === 'Rampe balcon' && p.path === "BASE/Rampe d'acces") fillBridgeJoint(geo);
     geo.computeBoundingSphere();
     geo.computeBoundingBox();
     if (!/^ROCHERS\/Colline|^BASE\/Rampe d'acces|^BASE\/Bassin/.test(p.path)) all.union(geo.boundingBox);   // frame the castle itself, not the bridge or scenery in front
