@@ -294,7 +294,7 @@ addEventListener('unhandledrejection', ev => showError(ev.reason));
 // ---------- Renderer, scene, camera ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 const LITE = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 600;   // phones and tablets: a lighter load
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));   // 1.5x is plenty with multisampling and SMAA, phones included
+renderer.setPixelRatio(Math.min(devicePixelRatio, LITE ? 2 : 1.5));   // 1.5x is plenty with multisampling on a big screen; phones get 2x, below that their stones shimmer
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
@@ -4103,7 +4103,12 @@ for (const ev of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'touchstart'
 // ---------- Adaptive quality: if the device can't keep up while things move, step down ----------
 // Measured on busy frames only (orbiting, shows, the dragon...). Each step lowers the resolution, then the
 // shadow map. Never steps back up within a visit: no back-and-forth.
-const QUALITY = [
+const QUALITY = LITE ? [   // phones: lighter shadows first, and never under 1.5x (1x on a phone screen is pixelated, the stones shimmer)
+  () => {},
+  () => { setShadowSize(512); },
+  () => { setPR(Math.min(renderer.getPixelRatio(), 1.75)); },
+  () => { setPR(Math.min(renderer.getPixelRatio(), 1.5)); },
+] : [
   () => {},
   () => { setPR(Math.min(renderer.getPixelRatio(), 1.25)); },
   () => { setPR(1); setShadowSize(1024); },
@@ -4117,9 +4122,9 @@ function setShadowSize(n) {
 }
 function measure(now, busy) {
   const gap = now - perfLast; perfLast = now;
-  if (!busy || gap > 200 || quality >= QUALITY.length - 1) return;   // idle frames are paced at 30 fps on purpose; long gaps are tab switches
+  if (!busy || gap > 100 || quality >= QUALITY.length - 1) return;   // idle frames are paced at 30 fps on purpose; long gaps are tab switches or one-off hitches (a shader compiling)
   perfSum += gap; perfN++;
-  if (perfN < 50) return;   // ~1 s: a slow device is helped quickly
+  if (perfN < 90) return;   // ~1.5 s of busy frames
   const avg = perfSum / perfN; perfSum = perfN = 0;
   if (avg > 26) { QUALITY[++quality](); console.info(`Quality lowered to level ${quality} (${avg.toFixed(0)} ms a frame)`); }
 }
