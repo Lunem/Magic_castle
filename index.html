@@ -1551,6 +1551,36 @@ function fillBridgeJoint(geo) {
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
 }
+// ---------- Drawbridge chains: from the two front corners of the drawbridge up to the rectangular holes in the gate wall ----------
+// The kit's two chains lie flat on the deck, as printed, and are too short to reach: they are hidden, and a chain of
+// oval links (each turned a quarter turn from the last) hangs in their place, with a slight sag. It wears the kit
+// chain's own material, so it follows every mode, and hangs on that part, so it explodes with the drawbridge.
+const CHAIN = { from: [-272.5, 40.0, -77.0], to: [-207.5, 40.1, -6.6], sag: 11, pitch: 3.1 };   // model units; mirrored in y for the other side
+function addDrawbridgeChains() {
+  const kit = parts.filter(p => p.mesh.userData.path === 'BASE/Entree principale/Pont levis' && /^Chaine (droite|gauche)$/.test(p.mesh.userData.name));
+  const link = new THREE.TorusGeometry(1.15, 0.38, 6, 14); link.scale(1.55, 1, 1);   // an oval link, its length along x
+  for (const { mesh } of kit) {
+    mesh.geometry.setDrawRange(0, 0);
+    const side = /droite/.test(mesh.userData.name) ? -1 : 1;
+    const A = new THREE.Vector3(CHAIN.from[0], side * CHAIN.from[1], CHAIN.from[2]), B = new THREE.Vector3(CHAIN.to[0], side * CHAIN.to[1], CHAIN.to[2]);
+    const at = t => A.clone().lerp(B, t).add(new THREE.Vector3(0, 0, -CHAIN.sag * 4 * t * (1 - t)));   // a shallow sag
+    const pts = [at(0)];   // links spaced evenly along the curve
+    for (let t = 0, last = pts[0]; t < 1; t += 0.0005) { const p = at(t); if (p.distanceTo(last) >= CHAIN.pitch) { pts.push(p); last = p; } }
+    const chain = new THREE.InstancedMesh(link, mesh.material, pts.length - 1);
+    Object.defineProperty(chain, 'material', { get: () => mesh.material, set() {} });   // the kit chain's material, whatever the mode
+    const m = new THREE.Matrix4(), up = new THREE.Vector3(0, 0, 1);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const x = pts[i + 1].clone().sub(pts[i]).normalize();
+      const side0 = new THREE.Vector3().crossVectors(up, x).normalize(), top = new THREE.Vector3().crossVectors(x, side0);
+      const y = i % 2 ? top : side0;   // every other link turned a quarter turn
+      m.makeBasis(x, y, new THREE.Vector3().crossVectors(x, y)).setPosition(pts[i].clone().lerp(pts[i + 1], 0.5));
+      chain.setMatrixAt(i, m);
+    }
+    chain.castShadow = chain.receiveShadow = true;
+    chain.raycast = () => {};   // hover names: the wall and the drawbridge, not each link
+    mesh.add(chain);
+  }
+}
 function addBridgeLanterns() {
   const rails = parts.filter(p => p.mesh.userData.path === "BASE/Rampe d'acces" && /^Main courante balcon/.test(p.mesh.userData.name));
   for (const [x, y] of LANTERN_POSTS) {
@@ -2478,6 +2508,7 @@ async function loadCastle() {
     parts.push({ mesh, layerName: p.path.split('/')[0], key: subKey(p.path), dayKey: key });
   }
   addBridgeLanterns();
+  addDrawbridgeChains();
   addBackLanterns();
   addAnnexLanterns();
   addOwls();
