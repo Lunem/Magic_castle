@@ -1611,6 +1611,21 @@ function creaseNormals(geo, maxDeg) {
   }
   geo.setAttribute('normal', new THREE.BufferAttribute(nrm.slice(0, out * 3), 3));
   geo.setIndex(new THREE.BufferAttribute(newIdx, 1));
+  const firstOf = new Uint32Array(nv), weld = new Uint32Array(out);   // each new vertex -> the first one made at the same spot
+  for (let o = out - 1; o >= 0; o--) firstOf[src[o]] = o;
+  for (let o = 0; o < out; o++) weld[o] = firstOf[src[o]];
+  geo.userData.weld = weld;   // edgeSampler welds split vertices back with it
+}
+// After loading, the edge and surface samplers that Stars, Blueprint and Electro need are worked out in the
+// background, a few parts at a time between frames: switching to those modes no longer freezes to build them.
+function warmSamplers() {
+  let k = 0;
+  const step = () => {
+    const t = performance.now();
+    while (k < parts.length && performance.now() - t < 6) { const g = parts[k++].mesh.geometry; edgeSampler(g); surfaceSampler(g); }
+    if (k < parts.length) setTimeout(step, 20);
+  };
+  setTimeout(step, 1500);   // once the first frames are out
 }
 const SMOOTH_DEG = 40;   // faces meeting at less than this are lit as one smooth surface
 function smoothParts() {
@@ -2115,8 +2130,12 @@ function goTo(ui, night) {
   const fade = document.getElementById('fade');
   fade.style.background = THEMES[next].fade;
   fade.style.opacity = 1;
+  // A new look brings new shaders, and building them stalls the first frames (most on phones). So
+  // they are started while the fade covers the screen, and the fade lifts only once a frame of the new
+  // look has been drawn: the wait is spent behind the curtain, not on a frozen castle.
   setTimeout(() => {
-    try { applyTheme(next); } catch (e) { showError(e); } finally { fade.style.opacity = 0; }
+    try { applyTheme(next); renderer.compile(scene, camera); } catch (e) { showError(e); fade.style.opacity = 0; return; }
+    requestAnimationFrame(() => requestAnimationFrame(() => { fade.style.opacity = 0; }));
   }, 350);
 }
 
@@ -2209,7 +2228,8 @@ const castleStarMat = new THREE.ShaderMaterial({
 let castleStarsBuilt = false;
 
 // Even (area-weighted) random points over a part's surface, lifted slightly off it.
-function surfaceSampler(geo) {
+function surfaceSampler(geo) { return geo.userData.surfaceSampler ??= makeSurfaceSampler(geo); }   // once per part (see warmSamplers)
+function makeSurfaceSampler(geo) {
   const P = geo.attributes.position.array, I = geo.index.array;
   const cum = new Float32Array(I.length / 3);
   let area = 0;
@@ -2245,7 +2265,8 @@ function surfaceSampler(geo) {
 // Random points along a part's sharp edges: folds between two faces sharper than
 // EDGE_ANGLE, and open borders. Each point is pushed off the surface along the
 // average of the two face normals, so it sits on the outside of the edge.
-function edgeSampler(geo) {
+function edgeSampler(geo) { return geo.userData.edgeSampler ??= makeEdgeSampler(geo); }   // once per part, shared by Stars, Blueprint and Electro
+function makeEdgeSampler(geo) {
   const P = geo.attributes.position.array, I = geo.index.array, nt = I.length / 3, NV = P.length / 3;   // edge keys: a * NV + b
   const fn = new Float32Array(nt * 3);
   for (let t = 0; t < nt; t++) {
@@ -2255,9 +2276,8 @@ function edgeSampler(geo) {
     const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx, l = Math.hypot(cx, cy, cz) || 1;
     fn[t * 3] = cx / l; fn[t * 3 + 1] = cy / l; fn[t * 3 + 2] = cz / l;
   }
-  // vertices split for smooth shading (creaseNormals) are welded back by position here: a split is not a border
-  const canon = new Uint32Array(NV), seen = new Map();
-  for (let v = 0; v < NV; v++) { const k = P[v * 3] + ',' + P[v * 3 + 1] + ',' + P[v * 3 + 2]; const c = seen.get(k); if (c === undefined) { seen.set(k, v); canon[v] = v; } else canon[v] = c; }
+  // vertices split for smooth shading are welded back here (creaseNormals keeps where each came from): a split is not a border
+  const canon = geo.userData.weld ?? Uint32Array.from({ length: NV }, (_, v) => v);
   const first = new Map(), cos = Math.cos(EDGE_ANGLE * Math.PI / 180), segs = [];
   const add = (a, b, t1, t2) => {
     let nx = fn[t1 * 3], ny = fn[t1 * 3 + 1], nz = fn[t1 * 3 + 2];
@@ -2673,6 +2693,7 @@ async function loadCastle() {
   const loader = document.getElementById('loader');
   loader.style.opacity = 0;
   dockReveal();
+  warmSamplers();
   setTimeout(() => loader.remove(), 900);
   document.getElementById('explode').disabled = false;
   document.getElementById('enter').disabled = false;
@@ -3508,6 +3529,28 @@ const neonDotMat = new THREE.ShaderMaterial({
 });
 const NEON_DOT_SPACING = 4.5;   // mm between LED dots along the edges
 
+// Big parts packed with edges (the terrace balustrade's scrollwork: ~9 units of neon per unit of
+// surface, against ~0.3 for most parts) pile up into one blinding patch under the bloom: dim them by
+// the square root of their edge density. Small dense ornaments stay bright as accents.
+function neonDensityGain(geo, segs, P) {
+  const pos = geo.attributes.position.array, idx = geo.index?.array;
+  const nt = (idx ? idx.length : pos.length / 3) / 3;
+  let A = 0;
+  for (let t = 0; t < nt; t++) {
+    const a = (idx ? idx[t * 3] : t * 3) * 3, b = (idx ? idx[t * 3 + 1] : t * 3 + 1) * 3, d = (idx ? idx[t * 3 + 2] : t * 3 + 2) * 3;
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+    const vx = pos[d] - pos[a], vy = pos[d + 1] - pos[a + 1], vz = pos[d + 2] - pos[a + 2];
+    A += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+  }
+  if (A < 1000) return 1;
+  let L = 0;
+  for (let k = 0; k < segs.length; k += 5) {
+    const a = segs[k] * 3, b = segs[k + 1] * 3;
+    L += Math.hypot(P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]);
+  }
+  return THREE.MathUtils.clamp(Math.sqrt(0.6 / (L / A)), 0.2, 1);
+}
+
 function buildTales() {
   talesBuilt = true;
   const c = new THREE.Color();
@@ -3522,6 +3565,7 @@ function buildTales() {
     c.setHex(NEON[p.dayKey] ?? NEON.wall);
     const roof = p.dayKey === 'roof';                  // tiled roofs have a lot of edges: keep them dim, no dots
     if (roof) c.multiplyScalar(0.4);
+    else c.multiplyScalar(neonDensityGain(p.mesh.geometry, segs, P));
     const lp = new Float32Array(n * 6), lc = new Float32Array(n * 6), dp = [], dc = [];
     for (let k = 0; k < n; k++) {
       const a = segs[k * 5] * 3, b = segs[k * 5 + 1] * 3;
