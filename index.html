@@ -638,17 +638,20 @@ const roseUniforms = { uRose: { value: roseTex },
 }
 
 // Bridge paving: grey stones, square and oblong, of random sizes, laid in rows with thin joints.
-// Only the faces you walk on are paved; the sides keep the cream stone of the balustrades.
-function pave(mat) {
+// Only the faces you walk on are paved. The sides: the cream stone of the balustrades, or with stoneSides (by day)
+// the blue-grey stone of the base walls, as on the real bridge.
+function pave(mat, stoneSides = false) {
   mat.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, roseUniforms);
+    if (stoneSides) sh.uniforms.uAshTint = ASHLAR_TINT;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vLP;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLP = position;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vLP; uniform sampler2D uRose; uniform vec3 uRoseAt; uniform float uRoseTurn, uRoseOpacity; float paveH;
-        float pHash(vec2 p) ${HASH2}`)
+        float pHash(vec2 p) ${HASH2}
+        ${stoneSides ? 'uniform vec3 uAshTint;' : ''}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         {
           vec3 fc = cross(dFdx(vLP), dFdy(vLP)); vec3 fn = fc / max(length(fc), 1e-12);
@@ -701,6 +704,7 @@ function pave(mat) {
             // (no step in height from one stone to the next: GPUs take derivatives per 2×2 pixel block, the steps came out as dotted lines)
             pv = mix(pv, rose.rgb * (0.95 + 0.1 * grain) * mix(0.75, 1.0, joint), rose.a * uRoseOpacity);   // the rose: paving joints show through
             paveH += rose.a * 0.6 * top;   // the inlay stands a little proud
+            ${stoneSides ? `{ ${ashlarColor('vLP', 'fn', 'pHash')} diffuseColor.rgb = c * uAshTint; }   // the sides: the base walls' stone` : ''}
             diffuseColor.rgb = mix(diffuseColor.rgb, pv, top);
           }
         }`)
@@ -713,10 +717,10 @@ function pave(mat) {
           vec3 nb = abs(det) * normal - sign(det) * (dhx * r1 + dhy * r2) * 1.2; if (dot(nb, nb) > 1e-24) normal = normalize(nb);
         }`);
   };
-  mat.customProgramCacheKey = () => 'pave';
+  mat.customProgramCacheKey = () => stoneSides ? 'pave-stone' : 'pave';
   return mat;
 }
-pave(DAY_MATS.deck);
+pave(DAY_MATS.deck, true);
 
 // Leaded panes (building J): pale leads drawn as interlaced pointed ovals with a bead at each point,
 // over dark glass tinted violet and green, pane by pane. Worked out on the glass itself, in the plane of
@@ -915,6 +919,22 @@ function litRecesses(mesh) {
   mesh.material = matOf(ud, mode);
 }
 
+// The base walls' colour, as GLSL: declares vec3 c from a model position, the face normal and a 2D hash function.
+// Shared by the base walls (ashlar()) and the sides of the stone bridge (pave()).
+function ashlarColor(pos, fn, hash) {
+  return `vec2 t2 = vec2(-${fn}.y, ${fn}.x); float tl = length(t2); t2 = tl > 1e-6 ? t2 / tl : vec2(1.0, 0.0);
+          vec2 q = abs(${fn}.z) > 0.8 ? ${pos}.xy : vec2(dot(${pos}.xy, t2), ${pos}.z);
+          // soft blotches of colour, no edges of their own: the stones and joints are the model's
+          vec2 g = q / 2.6, i = floor(g), fr = fract(g); fr = fr * fr * (3.0 - 2.0 * fr);
+          float n = mix(mix(${hash}(i), ${hash}(i + vec2(1, 0)), fr.x), mix(${hash}(i + vec2(0, 1)), ${hash}(i + vec2(1, 1)), fr.x), fr.y);
+          vec2 g2 = q / 6.0, i2 = floor(g2), f2 = fract(g2); f2 = f2 * f2 * (3.0 - 2.0 * f2);
+          float n2 = mix(mix(${hash}(i2 + 9.0), ${hash}(i2 + vec2(10, 9)), f2.x), mix(${hash}(i2 + vec2(9, 10)), ${hash}(i2 + vec2(10, 10)), f2.x), f2.y);
+          // darker and greyer than at first, like the real blue-grey stone of the gate (beige and rose muted towards it)
+          vec3 blue = vec3(0.32, 0.37, 0.50), slate = vec3(0.25, 0.29, 0.39), beige = vec3(0.42, 0.39, 0.36), rose = vec3(0.41, 0.35, 0.39);
+          vec3 c = mix(mix(blue, slate, smoothstep(0.25, 0.75, n)), mix(beige, rose, smoothstep(0.3, 0.7, n)), smoothstep(0.45, 0.7, n2));
+          c *= 0.86 + 0.26 * n;`;
+}
+
 // The base walls (ramparts, lower body, terraces): rough ashlar in a mix of bluish, slate, beige and rosy
 // stones with pale mortar, laid in slightly irregular courses. Worked out in the model (z up), on each
 // face across it and up z (on level faces, a grid in plan).
@@ -932,17 +952,7 @@ function ashlar(mat) {
         {
           vec3 fc = cross(dFdx(vAP), dFdy(vAP)); float fl = length(fc);
           vec3 fn = fl > 1e-12 ? fc / fl : vec3(0.0, 0.0, 1.0);
-          vec2 t2 = vec2(-fn.y, fn.x); float tl = length(t2); t2 = tl > 1e-6 ? t2 / tl : vec2(1.0, 0.0);
-          vec2 q = abs(fn.z) > 0.8 ? vAP.xy : vec2(dot(vAP.xy, t2), vAP.z);
-          // soft blotches of colour, no edges of their own: the stones and joints are the model's
-          vec2 g = q / 2.6, i = floor(g), fr = fract(g); fr = fr * fr * (3.0 - 2.0 * fr);
-          float n = mix(mix(aH(i), aH(i + vec2(1, 0)), fr.x), mix(aH(i + vec2(0, 1)), aH(i + vec2(1, 1)), fr.x), fr.y);
-          vec2 g2 = q / 6.0, i2 = floor(g2), f2 = fract(g2); f2 = f2 * f2 * (3.0 - 2.0 * f2);
-          float n2 = mix(mix(aH(i2 + 9.0), aH(i2 + vec2(10, 9)), f2.x), mix(aH(i2 + vec2(9, 10)), aH(i2 + vec2(10, 10)), f2.x), f2.y);
-          // darker and greyer than at first, like the real blue-grey stone of the gate (beige and rose muted towards it)
-          vec3 blue = vec3(0.32, 0.37, 0.50), slate = vec3(0.25, 0.29, 0.39), beige = vec3(0.42, 0.39, 0.36), rose = vec3(0.41, 0.35, 0.39);
-          vec3 c = mix(mix(blue, slate, smoothstep(0.25, 0.75, n)), mix(beige, rose, smoothstep(0.3, 0.7, n)), smoothstep(0.45, 0.7, n2));
-          c *= 0.86 + 0.26 * n;
+          ${ashlarColor('vAP', 'fn', 'aH')}   // -> vec3 c
           if (fn.z < 0.6) diffuseColor.rgb = c;
           diffuseColor.rgb *= uAshTint;   // walls only, the floors keep their own look (the joints are in the model's own stonework)
         }`);
@@ -1552,61 +1562,67 @@ function fillBridgeJoint(geo) {
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
 }
+// Replaces a kit part's geometry with copies of simple shapes, each placed by a matrix, merged into one geometry
+// (positions and indices only, like the model's own parts). The part keeps its name, materials and explode, and
+// every mode (blueprint lines, Shine, Electro, Xmas...) treats the new shape as any other part.
+function replacePartGeometry(mesh, pieces) {
+  let nv = 0, ni = 0;
+  for (const [g] of pieces) { nv += g.getAttribute('position').count; ni += g.getIndex().count; }
+  const pos = new Float32Array(nv * 3), idx = new Uint32Array(ni), v = new THREE.Vector3();
+  let ov = 0, oi = 0;
+  for (const [g, m] of pieces) {
+    const P = g.getAttribute('position'), I = g.getIndex().array;
+    for (let k = 0; k < P.count; k++) { v.fromBufferAttribute(P, k).applyMatrix4(m); pos.set([v.x, v.y, v.z], (ov + k) * 3); }
+    for (let k = 0; k < I.length; k++) idx[oi + k] = I[k] + ov;
+    ov += P.count; oi += I.length;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.computeBoundingBox(); geo.computeBoundingSphere();
+  mesh.geometry.dispose(); mesh.geometry = geo;
+}
+
 // ---------- Drawbridge chains: from the two front corners of the drawbridge up to the rectangular holes in the gate wall ----------
-// The kit's two chains lie flat on the deck, as printed, and are too short to reach: they are hidden, and a chain of
-// oval links (each turned a quarter turn from the last) hangs in their place, with a slight sag. It wears the kit
-// chain's own material, so it follows every mode, and hangs on that part, so it explodes with the drawbridge.
+// The kit's two chains lie flat on the deck, as printed, and are too short to reach: each becomes a chain of oval
+// links (each turned a quarter turn from the last) hanging with some slack.
 const CHAIN = { from: [-272.5, 40.0, -77.0], to: [-207.5, 40.1, -6.6], sag: 11, pitch: 3.1 };   // model units; mirrored in y for the other side
 function addDrawbridgeChains() {
   const kit = parts.filter(p => p.mesh.userData.path === 'BASE/Entree principale/Pont levis' && /^Chaine (droite|gauche)$/.test(p.mesh.userData.name));
   const link = new THREE.TorusGeometry(1.15, 0.38, 6, 14); link.scale(1.55, 1, 1);   // an oval link, its length along x
   for (const { mesh } of kit) {
-    mesh.geometry.setDrawRange(0, 0);
     const side = /droite/.test(mesh.userData.name) ? -1 : 1;
     const A = new THREE.Vector3(CHAIN.from[0], side * CHAIN.from[1], CHAIN.from[2]), B = new THREE.Vector3(CHAIN.to[0], side * CHAIN.to[1], CHAIN.to[2]);
-    const at = t => A.clone().lerp(B, t).add(new THREE.Vector3(0, 0, -CHAIN.sag * 4 * t * (1 - t)));   // a shallow sag
+    const at = t => A.clone().lerp(B, t).add(new THREE.Vector3(0, 0, -CHAIN.sag * 4 * t * (1 - t)));   // the sag
     const pts = [at(0)];   // links spaced evenly along the curve
     for (let t = 0, last = pts[0]; t < 1; t += 0.0005) { const p = at(t); if (p.distanceTo(last) >= CHAIN.pitch) { pts.push(p); last = p; } }
-    const chain = new THREE.InstancedMesh(link, mesh.material, pts.length - 1);
-    Object.defineProperty(chain, 'material', { get: () => mesh.material, set() {} });   // the kit chain's material, whatever the mode
-    const m = new THREE.Matrix4(), up = new THREE.Vector3(0, 0, 1);
+    const up = new THREE.Vector3(0, 0, 1), pieces = [];
     for (let i = 0; i < pts.length - 1; i++) {
       const x = pts[i + 1].clone().sub(pts[i]).normalize();
       const side0 = new THREE.Vector3().crossVectors(up, x).normalize(), top = new THREE.Vector3().crossVectors(x, side0);
       const y = i % 2 ? top : side0;   // every other link turned a quarter turn
-      m.makeBasis(x, y, new THREE.Vector3().crossVectors(x, y)).setPosition(pts[i].clone().lerp(pts[i + 1], 0.5));
-      chain.setMatrixAt(i, m);
+      pieces.push([link, new THREE.Matrix4().makeBasis(x, y, new THREE.Vector3().crossVectors(x, y)).setPosition(pts[i].clone().lerp(pts[i + 1], 0.5))]);
     }
-    chain.castShadow = chain.receiveShadow = true;
-    chain.raycast = () => {};   // hover names: the wall and the drawbridge, not each link
-    mesh.add(chain);
+    replacePartGeometry(mesh, pieces);
   }
 }
+
 // ---------- Portcullis: the kit's has vertical bars 0.4 mm wide (threads on screen) against 1.5 mm deep cross bars ----------
-// Rebuilt on the same grid: 17 square bars, 7 cross bars, a spike under each bar. Same material as the kit's, hung on it.
+// Rebuilt on the same grid: 17 square bars, 7 cross bars, a spike under each bar.
 function rebuildPortcullis() {
   const kit = parts.find(p => p.mesh.userData.path === 'BASE/Entree principale/Porte principale' && p.mesh.userData.name === 'Herse');
   if (!kit) return;
-  const { mesh } = kit;
-  mesh.geometry.setDrawRange(0, 0);
   const X = -203.55, D = 1.3;                                          // the grid's plane (model x) and its depth
   const bars = [...Array(17)].map((_, k) => -34.4 + 4.3 * k);          // the kit's bar positions (y)
   const rails = [-24.5, -20.4, -16.4, -12.4, -8.3, -4.4, -1.0];         // cross bars (z), the lowest one heavier
   const box = new THREE.BoxGeometry(1, 1, 1), cone = new THREE.ConeGeometry(0.75, 5, 4);
-  cone.rotateX(Math.PI / 2);   // three's cones stand on y: turned to point down the model's z
-  const grid = new THREE.InstancedMesh(box, mesh.material, bars.length + rails.length);
-  const spikes = new THREE.InstancedMesh(cone, mesh.material, bars.length);
-  const m = new THREE.Matrix4();
-  bars.forEach((y, i) => { grid.setMatrixAt(i, m.compose(new THREE.Vector3(X, y, -12.5), new THREE.Quaternion(), new THREE.Vector3(D, 0.95, 25))); });
-  rails.forEach((z, i) => { grid.setMatrixAt(bars.length + i, m.compose(new THREE.Vector3(X, 0, z), new THREE.Quaternion(), new THREE.Vector3(D, 70, i ? 0.8 : 1.3))); });
-  const down = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);   // tip down
-  bars.forEach((y, i) => { spikes.setMatrixAt(i, m.compose(new THREE.Vector3(X, y, -27.6), down, new THREE.Vector3(1, 1, 1))); });
-  for (const im of [grid, spikes]) {
-    Object.defineProperty(im, 'material', { get: () => mesh.material, set() {} });   // the kit's material, whatever the mode
-    im.castShadow = im.receiveShadow = true;
-    im.raycast = () => {};
-    mesh.add(im);
-  }
+  cone.rotateX(-Math.PI / 2);   // three's cones point up y: turned to point down the model's z
+  const q = new THREE.Quaternion(), M = (p, sc) => new THREE.Matrix4().compose(p, q, sc ?? new THREE.Vector3(1, 1, 1));
+  replacePartGeometry(kit.mesh, [
+    ...bars.map(y => [box, M(new THREE.Vector3(X, y, -12.5), new THREE.Vector3(D, 0.95, 25))]),
+    ...rails.map((z, i) => [box, M(new THREE.Vector3(X, 0, z), new THREE.Vector3(D, 70, i ? 0.8 : 1.3))]),
+    ...bars.map(y => [cone, M(new THREE.Vector3(X, y, -27.6))]),
+  ]);
 }
 function addBridgeLanterns() {
   const rails = parts.filter(p => p.mesh.userData.path === "BASE/Rampe d'acces" && /^Main courante balcon/.test(p.mesh.userData.name));
@@ -1979,7 +1995,12 @@ function applyTheme(m) {
   }
   if (m === 'shine' && parts.length && !shineBuilt) buildShine();
   if (T.tales && parts.length && !talesBuilt) buildTales();
-  neonUniforms.uGain.value = T.dayShow ? 0.6 : 1;   // by day, washed out on the sunlit walls
+  // Electro on a small screen: the castle is a few hundred pixels wide but every neon line stays at least a pixel,
+  // so they cover most of it and the glow washes out the details. Softer lines, smaller dots and less glow there.
+  const small = THREE.MathUtils.clamp((Math.min(innerWidth, innerHeight) - 360) / (800 - 360), 0, 1);   // 0 on a phone, 1 from 800 px
+  neonUniforms.uGain.value = (T.dayShow ? 0.6 : 1) * THREE.MathUtils.lerp(0.55, 1, small);   // by day, washed out on the sunlit walls
+  neonUniforms.uScale.value = THREE.MathUtils.lerp(900, 1300, small);
+  if (T.tales) bloom.strength = T.bloom[0] * THREE.MathUtils.lerp(0.55, 1, small);
   lasers.visible = !T.dayShow;
   drones.material = T.dayShow ? droneDayMat : droneMat;
   if (T.snow && parts.length && !xmasBuilt) buildXmas();
