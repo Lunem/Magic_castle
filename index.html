@@ -2008,7 +2008,7 @@ function electroScale(T) {   // run on each theme change and on resize (a phone 
   const small = THREE.MathUtils.clamp((Math.min(innerWidth, innerHeight) - 360) / (800 - 360), 0, 1);   // 0 on a phone, 1 from 800 px
   neonUniforms.uGain.value = (T.dayShow ? 0.6 : 1) * THREE.MathUtils.lerp(0.45, 1, small);   // by day, washed out on the sunlit walls
   neonUniforms.uScale.value = THREE.MathUtils.lerp(800, 1300, small);
-  if (T.tales) bloom.strength = T.bloom[0] * THREE.MathUtils.lerp(0.4, 1, small);
+  if (T.tales) bloom.strength = T.bloom[0] * THREE.MathUtils.lerp(0.6, 1, small);   // the glow kept up: the lines are what washed out
 }
 function applyTheme(m) {
   const T = THEMES[m];
