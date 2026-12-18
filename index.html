@@ -296,6 +296,23 @@ addEventListener('unhandledrejection', ev => showError(ev.reason));
 
 // ---------- Renderer, scene, camera ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+// ---------- Baked ambient occlusion (the rockwork) ----------
+// models/ao.bin.gz holds, for every vertex, how much of the space around it nearby geometry hides
+// (0 open, 255 shut in): the cracks and hollows of the rock read deeper. Only the rock has it (tried on
+// the painted castle, it looked like matt plastic). Mostly the light from the sky is dimmed, the sun a
+// little. Built-in materials read the attribute "aOcc"; a mesh without it reads 0 and is left as it was.
+THREE.ShaderChunk.uv_pars_vertex += '\nattribute float aOcc;\nvarying float vOcc;\n';
+THREE.ShaderChunk.uv_pars_fragment += '\nvarying float vOcc;\n';
+THREE.ShaderChunk.uv_vertex += '\nvOcc = aOcc;\n';
+const AO_STRENGTH = (+(new URLSearchParams(location.search).get('ao') ?? 1.6)).toFixed(3);   // ?ao=0.6 to try other strengths
+THREE.ShaderChunk.aomap_fragment += `
+{ float vao = clamp(1.0 - ${AO_STRENGTH} * vOcc, 0.0, 1.0);
+  vao *= vao;                                             // a steeper fall-off: open faces untouched, recesses clearly darker
+  reflectedLight.indirectDiffuse *= vao;
+  reflectedLight.indirectSpecular *= vao;
+  reflectedLight.directDiffuse *= mix(1.0, vao, 0.6);    // the sun too, partly: a deep recess gets little of it, shadow map or not
+  reflectedLight.directSpecular *= vao;
+}`;
 const LITE = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 600;   // phones and tablets: a lighter load
 // Hash for the procedural textures (rock, foliage, paving, water...). The classic fract(sin(x) * 43758) breaks down
 // on phone GPUs, whose sin is imprecise for large x: the noise turns into blocks and the stones shimmer.
@@ -772,8 +789,9 @@ const LEADED_NIGHT = leaded(new THREE.MeshStandardMaterial({ roughness: 0.2, met
 // on each face instead. Worked out in the model (z up), so no UVs are needed. Each roof's own axis,
 // gilded crown height and gilded hips come from its geometry (attribute aRoof), not from uniforms:
 // the roofs share one shader program, and three.js only hands custom uniforms to the first of them.
-function tiledRoof(mat, kind, round) {
+function tiledRoof(mat, kind, round, wash = false) {
   mat.onBeforeCompile = sh => {
+    if (wash) sh.uniforms.uWashZ_roof = WASH.roof.z;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vRP;\nattribute vec4 aRoof;\nvarying vec4 vRoof;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRP = position; vRoof = aRoof;');
@@ -781,6 +799,7 @@ function tiledRoof(mat, kind, round) {
       .replace('#include <common>', `#include <common>
         varying vec3 vRP;
         varying vec4 vRoof;   // axis x, y; gilded above this height; number of gilded hips
+        ${wash ? washDecl('roof') : ''}
         #define uAxis vRoof.xy
         #define uGoldZ vRoof.z
         #define uRidges vRoof.w
@@ -842,6 +861,7 @@ function tiledRoof(mat, kind, round) {
           float shade = mix(0.82, 1.0, smoothstep(0.0, 0.06 + w, edge)) * mix(0.92, 1.0, smoothstep(0.0, 0.04 + w, min(f.x, 1.0 - f.x)));
           shade = mix(shade, 0.92, far);
           diffuseColor.rgb *= tint * shade;
+          ${wash ? washCode('roof', 'vRP') : ''}
           float rk = atan(ax.y, ax.x) * uRidges / 6.2831853;               // gilded hips: every 1/uRidges turn, from angle 0
           gilt = vRP.z > uGoldZ || (uRidges > 0.0 && abs(rk - floor(rk + 0.5)) * 6.2831853 / uRidges * length(ax) < 0.4);
           if (gilt) diffuseColor.rgb = vec3(0.69, 0.43, 0.068);           // gilded crown on top and hips (the gold parts' colour)
@@ -849,7 +869,7 @@ function tiledRoof(mat, kind, round) {
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n        if (gilt) metalnessFactor = 0.85;')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n        if (gilt) roughnessFactor = 0.3;');
   };
-  mat.customProgramCacheKey = () => 'roofTiles' + kind + (round ? 'R' : '');
+  mat.customProgramCacheKey = () => 'roofTiles' + kind + (round ? 'R' : '') + (wash ? 'W' : '');
   return mat;
 }
 // Slates on every roof but the Tour G pavilion (smooth panels with gold ribs, like the real one).
@@ -878,7 +898,7 @@ function roofTiles(p, key, geo, night) {
     for (let i = 0; i < n; i++) A.set([axis.x, axis.y, oct ? 415 : 1e9, oct ? 8 : 0], i * 4);
     geo.setAttribute('aRoof', new THREE.BufferAttribute(A, 4));
   }
-  return tiledRoof((night ? MATS : DAY_MATS).roof.clone(), kind, round);
+  return tiledRoof((night ? MATS : DAY_MATS).roof.clone(), kind, round, !night);
 }
 // Tour L: the recesses in its lower wall are windows, lit warm yellow by night. Found from the shape:
 // a point well behind the tower's outer face at that height and bearing is inside a recess.
@@ -936,17 +956,63 @@ function ashlarColor(pos, fn, hash) {
           c *= 0.86 + 0.26 * n;`;
 }
 
-// The base walls (ramparts, lower body, terraces): rough ashlar in a mix of bluish, slate, beige and rosy
-// stones with pale mortar, laid in slightly irregular courses. Worked out in the model (z up), on each
-// face across it and up z (on level faces, a grid in plan).
+// The base walls' carving, surface by surface: faces joined across an edge that bends by less than maxDeg
+// make one surface (a block's face, a bevel, the side of a joint). Each surface gets a random value
+// (aBlock) and its area (aPatch, mm²): the big ones are block faces, the small ones the joints and bevels
+// between them, painted as light mortar as on a painted model. The faces get vertices of their own (a vertex
+// on a joint would belong to two surfaces); the weld map follows, so the edge lines still find their neighbours.
+function blockIds(geo, maxDeg = 20) {
+  const I = geo.index.array, P = geo.attributes.position.array, N = geo.attributes.normal.array;
+  const weld = geo.userData.weld, canon = i => weld ? weld[i] : i, nt = I.length / 3;
+  const fn = new Float32Array(nt * 3), fa = new Float32Array(nt), cosMax = Math.cos(maxDeg * Math.PI / 180);
+  for (let t = 0; t < nt; t++) {
+    const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx, l = Math.hypot(x, y, z) || 1e-9;
+    fn[t * 3] = x / l; fn[t * 3 + 1] = y / l; fn[t * 3 + 2] = z / l; fa[t] = l / 2;
+  }
+  const par = new Int32Array(nt).map((_, i) => i), f = x => { while (par[x] !== x) x = par[x] = par[par[x]]; return x; };
+  const edges = new Map(), NV = P.length / 3;
+  for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
+    const p = canon(I[t * 3 + k]), q = canon(I[t * 3 + (k + 1) % 3]), key = p < q ? p * NV + q : q * NV + p;
+    const o = edges.get(key);
+    if (o === undefined) edges.set(key, t);
+    else if (fn[t * 3] * fn[o * 3] + fn[t * 3 + 1] * fn[o * 3 + 1] + fn[t * 3 + 2] * fn[o * 3 + 2] > cosMax) par[f(t)] = f(o);
+  }
+  const area = new Map();
+  for (let t = 0; t < nt; t++) area.set(f(t), (area.get(f(t)) ?? 0) + fa[t]);
+  const pos = new Float32Array(nt * 9), nor = new Float32Array(nt * 9), ids = new Float32Array(nt * 3), pa = new Float32Array(nt * 3);
+  const nweld = new Uint32Array(nt * 3), firstOf = new Map();
+  for (let t = 0; t < nt; t++) {
+    const r = f(t); let h = Math.imul(r ^ 0x9e3779b9, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+    const id = (h >>> 0) / 4294967296, ar = area.get(r);
+    for (let k = 0; k < 3; k++) {
+      const v = I[t * 3 + k], j = t * 3 + k;
+      pos.set(P.subarray(v * 3, v * 3 + 3), j * 3); nor.set(N.subarray(v * 3, v * 3 + 3), j * 3); ids[j] = id; pa[j] = ar;
+      const c = canon(v); if (!firstOf.has(c)) firstOf.set(c, j); nweld[j] = firstOf.get(c);
+    }
+  }
+  for (const k of Object.keys(geo.attributes)) geo.deleteAttribute(k);
+  geo.setIndex(new THREE.BufferAttribute(new Uint32Array(nt * 3).map((_, i) => i), 1));   // an index all the same: the samplers read faces through it
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  geo.setAttribute('aBlock', new THREE.BufferAttribute(ids, 1));
+  geo.setAttribute('aPatch', new THREE.BufferAttribute(pa, 1));
+  geo.userData.weld = nweld;
+  delete geo.userData.edgeSampler; delete geo.userData.surfaceSampler;
+}
+
+// The base walls (ramparts, lower body, terraces), as on a painted model: each block carved in the model
+// (see blockIds) its own lavender grey, bluer, greyer or rosier, over the old soft mottling (ashlarColor);
+// the blocks' sides light mortar; a fine speckle. Level faces keep their own look.
 const ASHLAR_TINT = { value: new THREE.Color(1, 1, 1) };   // deep blue by night in Normal (see applyTheme)
 function ashlar(mat) {
   mat.onBeforeCompile = sh => {
     sh.uniforms.uAshTint = ASHLAR_TINT;
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vAP;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAP = position;');
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vAP;\nattribute float aBlock, aPatch;\nvarying float vBlock, vPatch;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAP = position; vBlock = aBlock; vPatch = aPatch;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
-        varying vec3 vAP;
+        varying vec3 vAP; varying float vBlock, vPatch;
         uniform vec3 uAshTint;
         float aH(vec2 p) ${HASH2}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
@@ -954,7 +1020,19 @@ function ashlar(mat) {
           vec3 fc = cross(dFdx(vAP), dFdy(vAP)); float fl = length(fc);
           vec3 fn = fl > 1e-12 ? fc / fl : vec3(0.0, 0.0, 1.0);
           ${ashlarColor('vAP', 'fn', 'aH')}   // -> vec3 c
-          if (fn.z < 0.6) diffuseColor.rgb = c;
+          if (fn.z < 0.6) {   // painted-model look: each raised block its own shade, their sides light mortar, a fine speckle
+            float b = vBlock, raised = step(vPatch, 80.0), side = 1.0 - smoothstep(6.0, 12.0, vPatch);
+            vec3 lavg = vec3(0.31, 0.31, 0.40), mortar = vec3(0.60, 0.58, 0.60);
+            // each block: lavender grey, a little bluer, greyer or (a few) rosier, lighter or darker
+            vec3 hue = b < 0.4 ? vec3(1.0) : b < 0.65 ? vec3(0.86, 0.94, 1.12) : b < 0.82 ? vec3(1.04, 1.02, 0.92) : vec3(1.22, 1.0, 0.88);
+            vec3 blockC = lavg * hue * (0.78 + 0.44 * fract(b * 7.31));
+            blockC = mix(blockC, c, 0.35);                     // and some of the old mottling across the blocks
+            vec3 col = mix(lavg * (0.92 + 0.16 * fract(b * 3.7)), blockC, raised);   // the wall's own surface between and around the blocks
+            col = mix(col, mortar, side);
+            float spk = aH(floor(vAP.xy * 3.0 + vAP.z * 2.0));
+            col *= 0.94 + 0.12 * spk;
+            diffuseColor.rgb = col;
+          }
           diffuseColor.rgb *= uAshTint;   // walls only, the floors keep their own look (the joints are in the model's own stonework)
         }`);
   };
@@ -962,6 +1040,53 @@ function ashlar(mat) {
   return mat;
 }
 ashlar(DAY_MATS.base);
+
+// Paint washes: no flat colour but slow drifts between nuances across the surfaces, lighter and darker
+// passes as of paint laid by hand, and a gradient with height: on the real castle the pink is darker at
+// the base and lighter higher up ("à la base, les nuances de rose sont plus sombres et s'éclaircissent avec
+// la hauteur pour accentuer sa taille": forced perspective), and the same idea is carried to the white
+// stone and the roofs. Each look's height range (model z) is measured once the castle has loaded.
+const WASH = {
+  wall: { z: { value: new THREE.Vector2(0, 700) },   // pink: salmon / cool rose / peach, deeper rose below
+    a: [1.09, 0.93, 0.82], b: [0.96, 0.91, 1.04], c: [1.07, 1.05, 0.96], low: [0.86, 0.76, 0.76], high: [1.08, 1.07, 1.07], amp: 0.17 },
+  trim: { z: { value: new THREE.Vector2(0, 700) },   // white stone: cream / cool grey / ivory, a little greyer below
+    a: [1.03, 1.0, 0.93], b: [0.95, 0.97, 1.0], c: [1.02, 1.02, 0.98], low: [0.9, 0.89, 0.88], high: [1.03, 1.03, 1.03], amp: 0.1 },
+  roof: { z: { value: new THREE.Vector2(0, 700) },   // slate: navy / teal-blue / greyer blue, deeper below
+    a: [0.92, 0.95, 1.08], b: [0.92, 1.06, 1.04], c: [1.02, 1.02, 1.0], low: [0.82, 0.84, 0.9], high: [1.1, 1.1, 1.06], amp: 0.14 },
+};
+const v3 = a => `vec3(${a.map(x => x.toFixed(3)).join(', ')})`;
+// GLSL: declarations (noise named after the look) and the block that tints diffuseColor from position `p`
+const washDecl = k => `uniform vec2 uWashZ_${k};
+        float wH_${k}(vec3 p) ${HASH3}
+        float wN_${k}(vec3 p) {
+          vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(wH_${k}(i), wH_${k}(i + vec3(1,0,0)), f.x), mix(wH_${k}(i + vec3(0,1,0)), wH_${k}(i + vec3(1,1,0)), f.x), f.y),
+                     mix(mix(wH_${k}(i + vec3(0,0,1)), wH_${k}(i + vec3(1,0,1)), f.x), mix(wH_${k}(i + vec3(0,1,1)), wH_${k}(i + vec3(1,1,1)), f.x), f.y), f.z);
+        }`;
+const washCode = (k, p) => { const W = WASH[k]; return `{
+          float n1 = wN_${k}(${p} / 45.0), n2 = wN_${k}(${p} / 14.0 + 7.3), n3 = wN_${k}(${p} / 4.0 + 2.1);
+          vec3 tint = mix(${v3(W.b)}, ${v3(W.a)}, smoothstep(0.25, 0.75, n1));
+          tint = mix(tint, ${v3(W.c)}, smoothstep(0.45, 0.85, n2) * 0.6);
+          float shade = ${(1 - W.amp * 0.75).toFixed(3)} + ${W.amp.toFixed(3)} * n2 + ${(W.amp * 0.35).toFixed(3)} * n3;
+          float hz = clamp((${p}.z - uWashZ_${k}.x) / (uWashZ_${k}.y - uWashZ_${k}.x), 0.0, 1.0);
+          diffuseColor.rgb *= tint * shade * mix(${v3(W.low)}, ${v3(W.high)}, smoothstep(0.0, 1.0, hz));
+        }`; };
+function paintWash(mat, k) {
+  mat.onBeforeCompile = sh => {
+    sh.uniforms['uWashZ_' + k] = WASH[k].z;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = position;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+        varying vec3 vWP;
+        ${washDecl(k)}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        ${washCode(k, 'vWP')}`);
+  };
+  mat.customProgramCacheKey = () => 'paintWash' + k;
+  return mat;
+}
+paintWash(DAY_MATS.wall, 'wall');
+paintWash(DAY_MATS.trim, 'trim');
 
 const DECK_NIGHT = pave(MATS.stone.clone());   // the paving and the rose also show by night
 lawnify(MATS.grass, 0.6);   // at night: same pattern, quieter
@@ -1638,6 +1763,118 @@ function smoothParts() {
   }
   for (const m of mats) if (m.flatShading) { m.flatShading = false; m.needsUpdate = true; }   // the normals do the work now
   console.info(`Smooth shading: ${(performance.now() - t0).toFixed(0)} ms`);
+}
+
+// ---------- Baked ambient occlusion: loading, and the bake itself (?bake) ----------
+// File: uint32 part count, a uint32 vertex count per part, then one byte per vertex, part after part
+// in the order of `parts` (after smoothParts, which splits vertices along the creases).
+// A part whose vertex count differs (the model changed since the bake) is left without occlusion.
+const AO_URL = 'models/ao.bin.gz';
+async function applyBakedAO() {
+  if (new URLSearchParams(location.search).has('bake') || AO_STRENGTH === '0.000') return;
+  let buf;
+  try { buf = await fetchWithProgress(AO_URL); } catch (e) { console.warn('No baked occlusion:', e.message); return; }
+  const u32 = new Uint32Array(buf, 0, 1 + new Uint32Array(buf, 0, 1)[0]);
+  if (u32[0] !== parts.length) console.warn(`Baked occlusion: ${u32[0]} parts, the castle has ${parts.length}`);
+  let off = 4 * u32.length, used = 0;
+  for (let k = 0; k < u32[0] && k < parts.length; k++) {
+    const n = u32[k + 1], geo = parts[k].mesh.geometry;
+    if (parts[k].dayKey === 'rock' && geo.attributes.position.count === n) { geo.setAttribute('aOcc', new THREE.BufferAttribute(new Uint8Array(buf, off, n), 1, true)); used++; }
+    off += n;
+  }
+  console.info(`Baked occlusion on ${used} of ${parts.length} parts`);
+  renderer.shadowMap.needsUpdate = true;
+}
+
+// The bake: the castle drawn as a depth map from many directions spread over the sphere; for each
+// vertex and each direction it faces, is there geometry in front of it, closer than AO_RADIUS? The
+// share of hidden directions, weighted by how squarely the vertex faces them, is its occlusion.
+const AO_RADIUS = 45, AO_DIRS = 256, AO_MAP = 2048;   // mm (the castle is ~750 mm wide), directions, depth map size
+async function bakeAO() {
+  const t0 = performance.now();
+  if (!renderer.getContext().getExtension('EXT_float_blend')) console.warn('BAKE no EXT_float_blend');
+  const keep = { p: castle.position.clone(), r: castle.rotation.clone(), parent: castle.parent };
+  const bakeScene = new THREE.Scene();
+  castle.position.set(0, 0, 0); castle.rotation.set(0, 0, 0);
+  for (const p of parts) p.mesh.position.set(0, 0, 0);
+  bakeScene.add(castle);
+  bakeScene.overrideMaterial = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  castle.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(castle), ctr = box.getCenter(new THREE.Vector3()), rad = box.getSize(new THREE.Vector3()).length() / 2 + 5;
+  const cam = new THREE.OrthographicCamera(-rad, rad, rad, -rad, 0.1, rad * 2 + 10);
+  const depthRT = new THREE.WebGLRenderTarget(AO_MAP, AO_MAP, { depthTexture: new THREE.DepthTexture(AO_MAP, AO_MAP, THREE.FloatType) });
+  // one point per vertex, written to its own texel of the accumulation target
+  let total = 0; const counts = parts.map(p => { const n = p.mesh.geometry.attributes.position.count; total += n; return n; });
+  const W = 2048, H = Math.ceil(total / W);
+  const accRT = new THREE.WebGLRenderTarget(W, H, { type: THREE.FloatType, depthBuffer: false });
+  const accMat = new THREE.ShaderMaterial({
+    uniforms: { tDepth: { value: depthRT.depthTexture }, uPV: { value: new THREE.Matrix4() }, uDir: { value: new THREE.Vector3() },
+      uRange: { value: cam.far - cam.near }, uR: { value: AO_RADIUS }, uBase: { value: 0 }, uW: { value: W }, uH: { value: H } },
+    vertexShader: `
+      uniform sampler2D tDepth; uniform mat4 uPV; uniform vec3 uDir; uniform float uRange, uR, uBase, uW, uH;
+      varying vec4 vAcc;
+      float hiddenAt(vec3 p) {   // is there a surface between p and the light, closer than uR?
+        vec4 c = uPV * vec4(p, 1.0);
+        float gap = (c.z * 0.5 + 0.5 - textureLod(tDepth, c.xy * 0.5 + 0.5, 0.0).r) * uRange;
+        return (gap > 0.15 && gap < uR) ? 1.0 : 0.0;
+      }
+      void main() {
+        vec3 wp = (modelMatrix * vec4(position, 1.0)).xyz;
+        vec3 n = normalize(transpose(inverse(mat3(modelMatrix))) * normal);
+        float w = dot(n, uDir);
+        vec2 hid = vec2(hiddenAt(wp + n * 0.25), hiddenAt(wp - n * 0.25));   // the normal's side, and the other one
+        vAcc = w > 0.0 ? vec4(w * hid.x, w, 0.0, 0.0) : vec4(0.0, 0.0, -w * hid.y, -w);
+        float i = uBase + float(gl_VertexID);
+        gl_Position = vec4((mod(i, uW) + 0.5) / uW * 2.0 - 1.0, (floor(i / uW) + 0.5) / uH * 2.0 - 1.0, 0.0, 1.0);
+        gl_PointSize = 1.0;
+      }`,
+    fragmentShader: `varying vec4 vAcc; void main() { gl_FragColor = vAcc; }`,
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+    depthTest: false, depthWrite: false,
+  });
+  const accScene = new THREE.Scene(), accCam = new THREE.Camera();
+  let base = 0;
+  for (const p of parts) {
+    const g = new THREE.BufferGeometry();   // the vertices once each, without the index
+    g.setAttribute('position', p.mesh.geometry.attributes.position); g.setAttribute('normal', p.mesh.geometry.attributes.normal);
+    const pts = new THREE.Points(g, accMat.clone());
+    pts.material.uniforms = { ...accMat.uniforms, uBase: { value: base } };
+    pts.matrixAutoUpdate = false; pts.matrix.copy(p.mesh.matrixWorld); pts.matrixWorld.copy(p.mesh.matrixWorld);
+    pts.frustumCulled = false;
+    accScene.add(pts); base += p.mesh.geometry.attributes.position.count;
+  }
+  renderer.setRenderTarget(accRT); renderer.setClearColor(0x000000, 0); renderer.clear();   // alpha too: it accumulates
+  const oldAuto = renderer.autoClear, oldShadow = renderer.shadowMap.enabled;
+  renderer.shadowMap.enabled = false;
+  const ga = 2.399963229728653;   // golden angle: directions spread evenly over the sphere
+  for (let k = 0; k < AO_DIRS; k++) {
+    const y = 1 - 2 * (k + 0.5) / AO_DIRS, r = Math.sqrt(1 - y * y), d = new THREE.Vector3(Math.cos(ga * k) * r, y, Math.sin(ga * k) * r);
+    cam.position.copy(ctr).addScaledVector(d, rad + 5); cam.lookAt(ctr); cam.updateMatrixWorld();
+    renderer.autoClear = true; renderer.setRenderTarget(depthRT); renderer.render(bakeScene, cam);
+    accMat.uniforms.uPV.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    accMat.uniforms.uDir.value.copy(d);
+    renderer.autoClear = false; renderer.setRenderTarget(accRT); renderer.render(accScene, accCam);
+    if (k % 32 === 31) await new Promise(r => setTimeout(r, 0));
+  }
+  renderer.autoClear = oldAuto; renderer.shadowMap.enabled = oldShadow; renderer.setRenderTarget(null);
+  const px = new Float32Array(W * H * 4);
+  renderer.readRenderTargetPixels(accRT, 0, 0, W, H, px);
+  const head = new Uint32Array([parts.length, ...counts]), occ = new Uint8Array(total);
+  let open = 0;
+  // only the rockwork keeps it: on the painted castle it read as matt plastic, its recesses too dark
+  const keepOcc = new Uint8Array(total); { let o = 0; for (const p of parts) { const n = p.mesh.geometry.attributes.position.count; if (p.dayKey === 'rock') keepOcc.fill(1, o, o + n); o += n; } }
+  for (let i = 0; i < total; i++) {   // the more open side: the model's normals don't all face out (some roofs face in)
+    const a = px[i * 4 + 1] > 0 ? px[i * 4] / px[i * 4 + 1] : 0, b = px[i * 4 + 3] > 0 ? px[i * 4 + 2] / px[i * 4 + 3] : 0;
+    const o = keepOcc[i] ? Math.min(a, b) : 0; occ[i] = Math.round(Math.min(1, o) * 255); open += o;
+  }
+  // put the castle back
+  keep.parent.add(castle); castle.position.copy(keep.p); castle.rotation.copy(keep.r);
+  console.info(`BAKE ${total} vertices, mean occlusion ${(open / total).toFixed(3)}, ${Math.round(performance.now() - t0)} ms`);
+  const out = new Uint8Array(head.byteLength + occ.length); out.set(new Uint8Array(head.buffer)); out.set(occ, head.byteLength);
+  let bin = ''; for (let i = 0; i < out.length; i++) bin += String.fromCharCode(out[i]);
+  const b64 = btoa(bin), CH = 200000;
+  for (let i = 0; i < b64.length; i += CH) console.info(`AOCHUNK ${i / CH} ${b64.slice(i, i + CH)}`);
+  console.info(`AODONE ${Math.ceil(b64.length / CH)}`);
 }
 
 function replacePartGeometry(mesh, pieces) {
@@ -2648,6 +2885,13 @@ async function loadCastle() {
   addAnnexLanterns();
   addOwls();
   smoothParts();
+  for (const p of parts) if (p.dayKey === 'base') blockIds(p.mesh.geometry);
+  for (const k of Object.keys(WASH)) {   // each paint look's height range, for its gradient with height
+    let lo = Infinity, hi = -Infinity;
+    for (const p of parts) if (p.dayKey === k) { const b = p.mesh.geometry.boundingBox; lo = Math.min(lo, b.min.z); hi = Math.max(hi, b.max.z); }
+    if (hi > lo) WASH[k].z.value.set(lo, hi);
+  }
+  applyBakedAO();
   for (const p of parts) {   // the lanterns on building D and Tour A33: brown bronze like the dome (their kit shape kept)
     const ud = p.mesh.userData;
     if (/^Lanterne/.test(ud.name) && /Corps batiment D$|^BASE\/Tour A33$/.test(ud.path)) {
@@ -2693,6 +2937,7 @@ async function loadCastle() {
   const loader = document.getElementById('loader');
   loader.style.opacity = 0;
   dockReveal();
+  if (new URLSearchParams(location.search).has('bake')) setTimeout(bakeAO, 500);
   warmSamplers();
   setTimeout(() => loader.remove(), 900);
   document.getElementById('explode').disabled = false;
