@@ -463,14 +463,16 @@ const DAY_MATS = {
 // Lawn texture on the castle's own grass (the terraced slopes): closer to the eye than the ground,
 // so finer and more worked: diagonal mowing stripes, patches, a few sun-dried spots and a visible grain.
 // Model coordinates are used, so the pattern stays put on each part when the castle explodes.
-function lawnify(mat, amount = 1) {
+function lawnify(mat, amount = 1, wash = false) {   // wash: the painted look's washes (daylight only, see WASH)
   mat.onBeforeCompile = sh => {
+    if (wash) sh.uniforms.uWashZ_grass = WASH.grass.z;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vLP;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLP = position;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vLP;
+        ${wash ? washDecl('grass') : ''}
         float lHash(vec2 p) ${HASH2}
         float lNoise(vec2 p) {
           vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -490,12 +492,13 @@ function lawnify(mat, amount = 1) {
           float tuft = smoothstep(0.78, 0.95, lNoise(q * 0.35 + 11.0));                   // a few darker, thicker tufts
           c *= 1.0 - 0.12 * tuft;
           diffuseColor.rgb = mix(diffuseColor.rgb, c, ${amount.toFixed(2)});
+          ${wash ? washCode('grass', 'vLP') : ''}
         }`);
   };
-  mat.customProgramCacheKey = () => 'lawn' + amount;
+  mat.customProgramCacheKey = () => 'lawn' + amount + (wash ? 'W' : '');
   return mat;
 }
-lawnify(DAY_MATS.grass);
+lawnify(DAY_MATS.grass, 1, true);
 
 // Foliage of the clipped trees: leaf clumps and speckles, with a bumpy surface so the light
 // breaks up across each face instead of showing flat polygons. 3D noise in model coordinates.
@@ -544,8 +547,9 @@ leafify(DAY_MATS.hedge);
 
 // Rock: tall angular columns (vertical joints), broken into offset blocks, each with its own shade and tilt,
 // over a fine grain, like the castle's rockwork. Model coordinates (z is up in the model).
-function stonify(mat) {
+function stonify(mat, wash = false) {   // wash: the painted look's washes (daylight only, see WASH)
   mat.onBeforeCompile = sh => {
+    if (wash) sh.uniforms.uWashZ_rock = WASH.rock.z;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vLP;')
       .replace('#include <common>', '#include <common>\nvarying vec3 vRW;')
@@ -555,6 +559,7 @@ function stonify(mat) {
       .replace('#include <common>', `#include <common>
         varying vec3 vLP; varying vec3 vRW; varying vec3 vNm0, vNm1, vNm2;
         vec3 rockG;   // slope of the relief, model space (see the bump below)
+        ${wash ? washDecl('rock') : ''}
         float rHash(vec3 p) ${HASH3}
         float rNoise(vec3 p) {
           vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -623,6 +628,7 @@ function stonify(mat) {
             c *= 1.0 - 0.8 * cave;
           }
           diffuseColor.rgb = c;
+          ${wash ? washCode('rock', 'vLP') : ''}
         }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         {
@@ -631,10 +637,10 @@ function stonify(mat) {
           if (dot(nb, nb) > 1e-12) normal = normalize(nb);
         }`);
   };
-  mat.customProgramCacheKey = () => 'rock';
+  mat.customProgramCacheKey = () => 'rock' + (wash ? 'W' : '');
   return mat;
 }
-stonify(DAY_MATS.rock);
+stonify(DAY_MATS.rock, true);
 
 // Compass rose: the SVG drawn into a square canvas centred on the rose, used as a decal on the paving.
 const ROSE = { x: -455, y: 0, ring: 24, turn: 40, opacity: 0.88 };   // centre and ring radius (model units), rotation (°), opacity
@@ -1053,6 +1059,12 @@ const WASH = {
     a: [1.03, 1.0, 0.93], b: [0.95, 0.97, 1.0], c: [1.02, 1.02, 0.98], low: [0.9, 0.89, 0.88], high: [1.03, 1.03, 1.03], amp: 0.1 },
   roof: { z: { value: new THREE.Vector2(0, 700) },   // slate: navy / teal-blue / greyer blue, deeper below
     a: [0.92, 0.95, 1.08], b: [0.92, 1.06, 1.04], c: [1.02, 1.02, 1.0], low: [0.82, 0.84, 0.9], high: [1.1, 1.1, 1.06], amp: 0.14 },
+  rock: { z: { value: new THREE.Vector2(0, 700) },   // rock: warm beige grey / cool blue grey / pale stone, darker at the foot
+    a: [1.06, 1.0, 0.9], b: [0.93, 0.96, 1.04], c: [1.06, 1.05, 1.02], low: [0.8, 0.79, 0.8], high: [1.08, 1.07, 1.05], amp: 0.18 },
+  grass: { z: { value: new THREE.Vector2(0, 700) },  // lawn: yellow green / blue green / fresh green, deeper low down
+    a: [1.1, 1.06, 0.78], b: [0.86, 0.98, 1.1], c: [1.0, 1.1, 0.92], low: [0.84, 0.88, 0.9], high: [1.08, 1.08, 1.0], amp: 0.16 },
+  bal: { z: { value: new THREE.Vector2(0, 700) },    // balustrades: warm sand / grey stone / ivory, weathered greyer below
+    a: [1.07, 0.99, 0.85], b: [0.91, 0.94, 1.0], c: [1.04, 1.02, 0.94], low: [0.84, 0.83, 0.82], high: [1.03, 1.03, 1.02], amp: 0.2 },
 };
 const v3 = a => `vec3(${a.map(x => x.toFixed(3)).join(', ')})`;
 // GLSL: declarations (noise named after the look) and the block that tints diffuseColor from position `p`
@@ -1087,6 +1099,11 @@ function paintWash(mat, k) {
 }
 paintWash(DAY_MATS.wall, 'wall');
 paintWash(DAY_MATS.trim, 'trim');
+
+// Balustrades (the bridge's handrails, the terrace's carved balustrade, the keep's parapets): white stone with
+// a wash of its own, its gradient over their own height range (the trim's spans the whole castle and reads flat on them)
+const BALUSTRADE = /^(main courante|rambarde pierre|garde corps)/;
+const BALUSTRADE_DAY = paintWash(std(0xf6f1e8, 0.8), 'bal');   // a wash of their own, stronger than the trim's at their small size
 
 const DECK_NIGHT = pave(MATS.stone.clone());   // the paving and the rose also show by night
 lawnify(MATS.grass, 0.6);   // at night: same pattern, quieter
@@ -2870,7 +2887,7 @@ async function loadCastle() {
 
     const key = dayKey(p), bronze = isBronze(p);
     const night = bronze ? BRONZE.night : key === 'deck' ? DECK_NIGHT : key === 'leaded' ? LEADED_NIGHT : roofTiles(p, key, geo, true) ?? MATS[p.mat] ?? MATS.stone,
-      day = bronze ? BRONZE.day : roofTiles(p, key, geo, false) ?? DAY_MATS[key];
+      day = bronze ? BRONZE.day : roofTiles(p, key, geo, false) ?? (key === 'trim' && BALUSTRADE.test(p.name.toLowerCase()) ? BALUSTRADE_DAY : DAY_MATS[key]);
     const mesh = new THREE.Mesh(geo, mode === 'day' ? day : night);
     mesh.castShadow = mesh.receiveShadow = p.mat !== 'lantern';
     mesh.userData = { name: p.name, path: p.path, night, day, magic: bronze ? (key === 'roof' ? BRONZE.magic : BRONZE.day) : MAGIC_MATS[key] };
@@ -2888,7 +2905,7 @@ async function loadCastle() {
   for (const p of parts) if (p.dayKey === 'base') blockIds(p.mesh.geometry);
   for (const k of Object.keys(WASH)) {   // each paint look's height range, for its gradient with height
     let lo = Infinity, hi = -Infinity;
-    for (const p of parts) if (p.dayKey === k) { const b = p.mesh.geometry.boundingBox; lo = Math.min(lo, b.min.z); hi = Math.max(hi, b.max.z); }
+    for (const p of parts) if (k === 'bal' ? p.mesh.userData.day === BALUSTRADE_DAY : p.dayKey === k) { const b = p.mesh.geometry.boundingBox; lo = Math.min(lo, b.min.z); hi = Math.max(hi, b.max.z); }
     if (hi > lo) WASH[k].z.value.set(lo, hi);
   }
   applyBakedAO();
